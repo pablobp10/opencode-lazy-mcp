@@ -1,0 +1,15 @@
+{
+  "name": "opencode-lazy-mcp",
+  "version": "0.1.0",
+  "description": "OpenCode plugin that keeps MCP servers disconnected until a tool from them is requested",
+  "type": "module",
+  "license": "MIT",
+  "keywords": ["opencode", "opencode-plugin", "mcp", "lazy-loading"],
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": ["src", "README.md", "LICENSE"],
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  }
+}
