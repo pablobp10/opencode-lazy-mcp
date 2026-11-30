@@ -42,10 +42,12 @@
 | Paso | 👀 En cristiano | 🔧 Técnicamente |
 |---|---|---|
 | 1 | Espera a que OpenCode haya registrado los MCP. | El plugin se carga antes de que existan; sondea `editor.list()` dentro de `ctx.mcp.transform` hasta que aparecen las configuraciones (máx. 60 s). |
-| 2 | Enciende cada nevera, comprueba que funciona y la cierra. | **Health check**: por cada servidor local, `initialize` + `tools/list` por stdio. Solo los que responden se marcan como sanos; esquemas y configuración se guardan en `ctx.storage` con clave `catalog`. |
-| 3 | Deja encendidas las neveras que fallaron y apaga solo las que funcionan. | Los servidores sin health check correcto **no se añaden a `disabled`**: siguen bajo gestión normal de OpenCode, así que no se pierde funcionalidad. |
+| 2 | Enciende cada nevera, comprueba que funciona y la cierra. | **Health check** en paralelo (16 por defecto): `initialize` + `tools/list` por stdio (**local**) o Streamable HTTP (**remote** sin OAuth). Solo los que responden se marcan como sanos. |
+| 3 | Deja encendidas las neveras que fallaron y apaga solo las que funcionan. | Los servidores sin health check correcto **no se añaden a `disabled`**: siguen bajo gestión normal de OpenCode. |
 | 4 | Pone los botones en el mismo sitio de siempre. | `ctx.tool.transform` registra las herramientas de los servidores sanos con `options.namespace = <servidor>`, es decir `tools.<servidor>.<herramienta>`. |
-| 5 | Al pulsar un botón, enciende ese MCP y le pasa la orden. | `spawn(command)`, handshake MCP, `tools/call` y conversión del result a `{ content }`. El proceso se reutiliza y se cierra tras `idleTimeoutMs`. |
+| 5 | Al pulsar un botón, comprueba permisos y ejecuta. | `ctx.permission.assert` con la acción `<servidor>_<herramienta>`; luego `tools/call` directo. Si el cliente murió, se descarta y se reintenta una vez. |
+| 6 | Si el servidor avisa de cambios, actualiza los esquemas. | `notifications/tools/list_changed` dispara `tools/list` + `ctx.tool.reload()`, sin reiniciar OpenCode. |
+| 7 | Muestra un informe cuando se pide. | Comando `/lazy-mcp-status`: salud, llamadas, reintentos, clientes vivos y último health. |
 
 > **Nota de diseño:** el health check se hace en cada arranque, así que un servidor que antes fallaba puede recuperarse y viceversa. El catálogo resultante se guarda en `storage` (no en la config), para no ensuciar tu `opencode.json`. Los fallos se registran en el log como `[lazy-mcp] health check falló para <nombre>`.
 
@@ -114,6 +116,9 @@ También puedes usar el CLI: `opencode plugin add opencode-lazy-mcp`.
 | `servers` | Qué neveras quieres que gestione. Si no lo dices, todas las que sean locales. | Filtra los nombres devueltos por `ctx.mcp.list()`; solo acepta `type: local` con `command` array. | todos los MCP locales |
 | `idleTimeoutMs` | Cuánto tarda en apagarse un MCP después de usarlo. | Temporizador `unref()` por servidor; al vencer, `client.close()` (SIGTERM). | `300000` (5 min) |
 | `healthConcurrency` | Cuántos MCPs se comprueban a la vez al arrancar. | Pool de workers con límite (1–32) sobre la cola de servidores; `Promise.all` de los workers. | `16` |
+| `verify` | Verificar siempre o fiarse de una comprobación reciente. | `"always"` prueba cada MCP en cada arranque; `"cached"` reutiliza `health` si no ha caducado. | `"always"` |
+| `healthTtlMs` | Cuánto dura la caché de salud con `verify: "cached"`. | Compara timestamp y hash de la configuración; si cambia, vuelve a verificar. | `86400000` (24 h) |
+| `enforcePermissions` | Respetar las reglas `deny` de OpenCode para MCPs. | `ctx.permission.assert` antes de ejecutar cada herramienta proxy. | `true` |
 
 ---
 
@@ -122,9 +127,11 @@ También puedes usar el CLI: `opencode plugin add opencode-lazy-mcp`.
 | Prueba | 👀 En cristiano | 🔧 Comando / resultado |
 |---|---|---|
 | Sintaxis | Que el código no tenga errores de escritura. | `node --experimental-strip-types --check src/*.ts` → OK |
-| Cliente MCP | Que sepa hablar con un servidor de verdad. | `initialize` + `tools/list` + `tools/call` contra un mock stdio → `ECO:hola` |
-| Plugin completo | Que apague, registre y devuelva el resultado real. | `npm test` → 5 aserciones OK |
-| Carga en OpenCode | Que el host lo reconozca como plugin. | `opencode plugin list` (dentro del proyecto) → `opencode-lazy-mcp  local  …` |
+| Cliente stdio | Que sepa hablar por JSON-RPC y detectar cambios. | `initialize`/`tools/list`/`tools/call` + `notifications/tools/list_changed` → OK |
+| Cliente HTTP | Que funcione con MCP remotos. | Servidor HTTP falso con `mcp-session-id` y SSE → `HTTP:hola` |
+| Robustez | Que un proceso muerto no cuelgue 60 s. | `exit` marca `failure` y la llamada falla al instante → OK |
+| Plugin completo | Permisos, comando de estado, sano/fallido y resultado real. | `npm test` → 16 aserciones OK |
+| Carga en OpenCode | Que el host lo reconozca como plugin. | `opencode plugin list` → `opencode-lazy-mcp  0.1.6  opencode-lazy-mcp` |
 
 El test usa un `ctx` simulado (`mcp`, `tool`, `storage`) y un servidor MCP stdio real, así que no depende de que haya red ni de modelos cargados.
 
@@ -134,8 +141,8 @@ El test usa un `ctx` simulado (`mcp`, `tool`, `storage`) y un servidor MCP stdio
 
 | 👀 En cristiano | 🔧 Técnicamente |
 |---|---|
-| Solo funciona con MCPs que se ejecutan como comando local. | Los servidores `type: remote` (Streamable HTTP) se dejan intactos: necesitarían un cliente HTTP distinto. |
-| El arranque tarda unos segundos. | El health check arranca cada servidor una vez para verificarlo y leer `tools/list`, en paralelo (16 por defecto, configurable con `healthConcurrency`). Es el precio de comprobar que todos funcionan antes de apagarlos. |
+| Los MCP remotos con OAuth quedan fuera. | Se gestionan `local` (stdio) y `remote` (Streamable HTTP sin OAuth, como `gh_grep`). Un remoto con OAuth se deja bajo gestión de OpenCode porque el plugin no hace el flujo de autorización. |
+| El arranque tarda unos segundos. | Health check paralelo (16 por defecto). Si te molesta, `verify: "cached"` con TTL de 24 h lo evita; `verify: "always"` sigue siendo el default. |
 | Un servidor muy antiguo podría no entenderse. | El handshake negocia `protocolVersion: 2025-11-25`. |
 | En Android el watcher de directorios no está soportado. | OpenCode vigila los archivos `src/*.ts` con backend `node`; el directorio da `watcher backend not supported`, pero la carga del plugin funciona (verificado en el log). |
 
@@ -147,11 +154,14 @@ El test usa un `ctx` simulado (`mcp`, `tool`, `storage`) y un servidor MCP stdio
 opencode-lazy-mcp/
 ├── docs/banner.svg       # cabecera visual (estilo Material)
 ├── src/
-│   ├── index.ts          # plugin: config MCP, catálogo, registro de herramientas
-│   └── mcp-client.ts     # cliente MCP mínimo por stdio, sin dependencias
+│   ├── index.ts          # plugin: config, health, permisos, comando, métricas
+│   ├── mcp-client.ts     # cliente MCP stdio + tipos comunes
+│   └── http-client.ts    # cliente MCP Streamable HTTP (JSON / SSE)
 ├── test/
 │   ├── plugin.test.mjs   # test determinista con ctx simulado
-│   └── mock-mcp.cjs      # servidor MCP de prueba
+│   ├── http-client.test.mjs # servidor HTTP falso (sesión + event-stream)
+│   ├── mock-mcp.cjs      # servidor stdio de prueba
+│   └── mock-exit.cjs     # servidor que muere tras initialize
 ├── package.json
 ├── tsconfig.json
 └── README.md

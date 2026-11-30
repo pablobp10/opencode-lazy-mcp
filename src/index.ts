@@ -1,24 +1,35 @@
 import { Plugin } from "@opencode/plugin"
-import { StdioMcpClient, resultText, type LocalServerConfig } from "./mcp-client.ts"
+import {
+  StdioMcpClient,
+  resultText,
+  type McpClient,
+  type McpServerConfig,
+} from "./mcp-client.ts"
+import { HttpMcpClient } from "./http-client.ts"
 
 /**
- * Mantiene los MCP locales desconectados de OpenCode y registra sus herramientas
- * bajo el MISMO namespace (`tools.<servidor>.<herramienta>`). La llamada se
- * ejecuta directamente contra el proceso MCP por stdio, sin pedir un reintento.
+ * Mantiene los MCP locales/remotos desconectados de OpenCode y registra sus
+ * herramientas bajo el MISMO namespace (`tools.<servidor>.<herramienta>`).
+ * Ejecuta las llamadas directamente contra el servidor (stdio o HTTP), sin
+ * pedir un reintento al modelo.
  *
- * Importante: el plugin se carga ANTES de que OpenCode registre los MCP, así
- * que la inicialización se reintenta hasta que `editor.list()` los expone.
- *
- * Los servidores remotos (HTTP) no se gestionan todavía: se dejan intactos.
+ * El plugin se carga ANTES de que OpenCode registre los MCP, así que la
+ * inicialización se reintenta hasta que `editor.list()` los expone.
  */
 
 type LazyMcpOptions = {
-  /** Servidores locales a gestionar. Por defecto, todos los configurados. */
+  /** Servidores a gestionar. Por defecto, todos los configurados. */
   servers?: string[]
-  /** Ms de inactividad antes de cerrar el proceso MCP. Defecto 300000. */
+  /** Ms de inactividad antes de cerrar el cliente. Defecto 300000. */
   idleTimeoutMs?: number
   /** Cuántos health checks corren a la vez. Defecto 16. */
   healthConcurrency?: number
+  /** Verificar todos en cada arranque, o reutilizar caché reciente. */
+  verify?: "always" | "cached"
+  /** TTL de la caché de salud cuando verify=cached. Defecto 24 h. */
+  healthTtlMs?: number
+  /** Llamar a ctx.permission.assert antes de ejecutar. Defecto true. */
+  enforcePermissions?: boolean
 }
 
 type CachedTool = {
@@ -28,11 +39,25 @@ type CachedTool = {
 }
 
 type CachedServer = {
-  config: LocalServerConfig
+  config: McpServerConfig
   tools: CachedTool[]
 }
 
 type Catalog = Record<string, CachedServer>
+
+type HealthEntry = { ok: boolean; hash: string }
+type HealthStore = { at: number; results: Record<string, HealthEntry> }
+
+const makeClient = (config: McpServerConfig): McpClient => {
+  return config.type === "remote"
+    ? new HttpMcpClient(config)
+    : new StdioMcpClient(config)
+}
+
+const hash = (config: McpServerConfig): string => JSON.stringify(config)
+const canVerify = (config: McpServerConfig): boolean => {
+  return config.type === "local" || config.oauth === false || config.oauth == null
+}
 
 export default Plugin.define({
   id: "opencode-lazy-mcp",
@@ -42,23 +67,28 @@ export default Plugin.define({
     const opts = (ctx.options ?? {}) as LazyMcpOptions
     const idleMs = Math.max(1000, Number(opts.idleTimeoutMs ?? 300_000))
     const healthConcurrency = Math.max(1, Math.min(32, Number(opts.healthConcurrency ?? 16)))
-    const clients = new Map<string, StdioMcpClient>()
+    const healthTtlMs = Math.max(1000, Number(opts.healthTtlMs ?? 86_400_000))
+    const verify = opts.verify === "cached" ? "cached" : "always"
+    const enforcePermissions = opts.enforcePermissions !== false
+
+    const clients = new Map<string, McpClient>()
     const timers = new Map<string, ReturnType<typeof setTimeout>>()
     const disabled: Record<string, boolean> = {}
+    const configs = new Map<string, McpServerConfig>()
+    const stats = {
+      startedAt: Date.now(),
+      calls: {} as Record<string, number>,
+      spawns: {} as Record<string, number>,
+      failures: {} as Record<string, number>,
+      healthy: [] as string[],
+      failed: [] as string[],
+      lastHealth: 0,
+    }
 
-    // ctx.mcp.list() es la API de ESTADO ({ data: Mcp.Server[] }), no da la
-    // configuración. La configuración está en editor.list() del transform.
-    const configs = new Map<string, LocalServerConfig>()
-
-    // Un único transform repetible: OpenCode desconecta los servidores en reload.
     const stateRegistration = await anyCtx.mcp.transform((editor: any) => {
       for (const [name, config] of editor.list()) {
-        if (
-          typeof name === "string" &&
-          config?.type === "local" &&
-          Array.isArray(config.command)
-        ) {
-          configs.set(name, config as LocalServerConfig)
+        if (typeof name === "string" && config && canVerify(config)) {
+          configs.set(name, config as McpServerConfig)
         }
       }
       for (const [name, value] of Object.entries(disabled)) {
@@ -72,6 +102,7 @@ export default Plugin.define({
 
     let initialized = false
     let toolRegistration: any = null
+    let commandRegistration: any = null
     let pollTimer: ReturnType<typeof setInterval> | null = null
 
     const initialize = async (): Promise<void> => {
@@ -84,18 +115,34 @@ export default Plugin.define({
         ? opts.servers.filter((name) => configs.has(name))
         : [...configs.keys()]
 
-      // Health check: arrancar cada MCP, verificar initialize + tools/list y
-      // cerrarlo enseguida. Solo se apaga el que pasa la comprobación.
       const stored = await ctx.storage.get("catalog")
       const catalog: Catalog = (stored as Catalog) ?? {}
+      const healthStore = (await ctx.storage.get("health")) as HealthStore | undefined
+      const cacheFresh =
+        verify === "cached" &&
+        healthStore != null &&
+        Date.now() - healthStore.at < healthTtlMs
       const healthy = new Set<string>()
+      const healthResults: Record<string, HealthEntry> = {}
+
       const queue = [...managed]
       let cursor = 0
       const worker = async () => {
         while (cursor < queue.length) {
           const name = queue[cursor++]
           const config = configs.get(name)!
-          const probe = new StdioMcpClient(config)
+          const cachedHealth = healthStore?.results?.[name]
+          if (
+            cacheFresh &&
+            cachedHealth?.ok &&
+            cachedHealth.hash === hash(config) &&
+            catalog[name]?.tools?.length
+          ) {
+            healthy.add(name)
+            healthResults[name] = cachedHealth
+            continue
+          }
+          const probe = makeClient(config)
           try {
             await probe.initialize()
             const tools = await probe.listTools()
@@ -108,12 +155,14 @@ export default Plugin.define({
               })),
             }
             healthy.add(name)
+            healthResults[name] = { ok: true, hash: hash(config) }
           } catch (error) {
             console.error(
               `[lazy-mcp] health check falló para ${name}: se deja bajo gestión normal de OpenCode`,
               error,
             )
             delete catalog[name]
+            healthResults[name] = { ok: false, hash: hash(config) }
           } finally {
             probe.close()
           }
@@ -122,31 +171,50 @@ export default Plugin.define({
       await Promise.all(
         Array.from({ length: Math.min(healthConcurrency, queue.length) }, () => worker()),
       )
-      await ctx.storage.set("catalog", catalog)
 
-      // Apagar solo los verificados. Los fallidos siguen conectados por OpenCode.
+      stats.healthy = [...healthy]
+      stats.failed = managed.filter((name) => !healthy.has(name))
+      stats.lastHealth = Date.now()
+      await ctx.storage.set("catalog", catalog)
+      await ctx.storage.set("health", { at: stats.lastHealth, results: healthResults } satisfies HealthStore)
+
       for (const name of healthy) disabled[name] = true
       await anyCtx.mcp.reload()
 
-      const clientFor = async (name: string): Promise<StdioMcpClient> => {
-        let client = clients.get(name)
-        if (!client || (client as any).closed) {
-          client = new StdioMcpClient(catalog[name].config)
+      const refreshSchemas = async (server: string, client: McpClient) => {
+        if (!client.consumeToolsChanged() || !catalog[server]) return
+        const tools = await client.listTools()
+        catalog[server].tools = tools.map((tool: any) => ({
+          name: String(tool.name),
+          description: tool.description,
+          inputSchema: tool.inputSchema,
+        }))
+        await ctx.storage.set("catalog", catalog)
+        await anyCtx.tool.reload()
+      }
+
+      const clientFor = async (server: string): Promise<McpClient> => {
+        let client = clients.get(server)
+        if (!client || !client.alive) {
+          if (client) client.close()
+          clients.delete(server)
+          client = makeClient(catalog[server].config)
           await client.initialize()
-          clients.set(name, client)
+          clients.set(server, client)
+          stats.spawns[server] = (stats.spawns[server] ?? 0) + 1
         }
-        const previous = timers.get(name)
+        const previous = timers.get(server)
         if (previous) clearTimeout(previous)
         timers.set(
-          name,
+          server,
           setTimeout(() => {
-            const idle = clients.get(name)
-            clients.delete(name)
-            timers.delete(name)
+            const idle = clients.get(server)
+            clients.delete(server)
+            timers.delete(server)
             idle?.close()
           }, idleMs),
         )
-        timers.get(name)?.unref?.()
+        timers.get(server)?.unref?.()
         return client
       }
 
@@ -161,14 +229,72 @@ export default Plugin.define({
                 tool.inputSchema ??
                 ({ type: "object", properties: {}, additionalProperties: true } as any),
               options: { namespace: server, codemode: true },
-              execute: async (input: unknown) => {
-                const client = await clientFor(server)
-                const result = await client.callTool(tool.name, input)
-                return { content: resultText(result) }
+              execute: async (input: unknown, toolContext: any) => {
+                stats.calls[server] = (stats.calls[server] ?? 0) + 1
+                if (enforcePermissions && toolContext?.sessionID && anyCtx.permission?.assert) {
+                  await anyCtx.permission.assert({
+                    sessionID: toolContext.sessionID,
+                    agent: toolContext.agent,
+                    source: {
+                      type: "tool",
+                      messageID: toolContext.messageID,
+                      id: toolContext.id,
+                    },
+                    action: `${server}_${tool.name}`,
+                    resources: [`${server}:${tool.name}`],
+                    save: [],
+                  })
+                }
+                const onAbort = () => {
+                  const client = clients.get(server)
+                  clients.delete(server)
+                  client?.close()
+                }
+                toolContext?.signal?.addEventListener?.("abort", onAbort, { once: true })
+                try {
+                  let client = await clientFor(server)
+                  await refreshSchemas(server, client)
+                  try {
+                    const result = await client.callTool(tool.name, input)
+                    return { content: resultText(result) }
+                  } catch (error) {
+                    stats.failures[server] = (stats.failures[server] ?? 0) + 1
+                    const dead = clients.get(server)
+                    clients.delete(server)
+                    dead?.close()
+                    client = await clientFor(server)
+                    const result = await client.callTool(tool.name, input)
+                    return { content: resultText(result) }
+                  }
+                } finally {
+                  toolContext?.signal?.removeEventListener?.("abort", onAbort)
+                }
               },
             })
           }
         }
+      })
+
+      commandRegistration = await anyCtx.command.transform((editor: any) => {
+        editor.add({
+          name: "lazy-mcp-status",
+          description: "Muestra el estado, salud y métricas de opencode-lazy-mcp",
+          execute: async ({ sessionID, delivery }: any) => {
+            const mins = Math.round((Date.now() - stats.startedAt) / 60000)
+            const lines = [
+              "**opencode-lazy-mcp**",
+              `· verify: ${verify} · uptime: ${mins} min · último health: ${
+                stats.lastHealth ? new Date(stats.lastHealth).toLocaleTimeString() : "—"
+              }`,
+              `· sanos (${stats.healthy.length}): ${stats.healthy.join(", ") || "—"}`,
+              `· fallidos (${stats.failed.length}): ${stats.failed.join(", ") || "—"}`,
+              `· clientes vivos: ${[...clients.values()].filter((c) => c.alive).length}`,
+              `· llamadas: ${JSON.stringify(stats.calls)}`,
+              `· reintentos: ${JSON.stringify(stats.failures)}`,
+            ]
+            await ctx.session.prompt({ sessionID, text: lines.join("\n"), delivery })
+          },
+        })
       })
     }
 
@@ -195,6 +321,7 @@ export default Plugin.define({
       timers.clear()
       for (const client of clients.values()) client.close()
       clients.clear()
+      if (commandRegistration) await commandRegistration.dispose()
       if (toolRegistration) await toolRegistration.dispose()
       await stateRegistration.dispose()
     }

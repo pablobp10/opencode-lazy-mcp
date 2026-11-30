@@ -11,6 +11,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     send({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "echo", description: "Repite el texto", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } }] } })
   } else if (msg.method === "tools/call") {
     send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "ECO:" + (msg.params.arguments?.text ?? "") }] } })
+    send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })
   } else {
     send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "method not found" } })
   }

@@ -8,6 +8,27 @@ export type LocalServerConfig = {
   environment?: Record<string, string>
 }
 
+/** Configuración remota tal como viene en `mcp.servers` de OpenCode. */
+export type RemoteServerConfig = {
+  type: "remote"
+  url: string
+  headers?: Record<string, string>
+  oauth?: boolean | Record<string, unknown>
+}
+
+export type McpServerConfig = LocalServerConfig | RemoteServerConfig
+
+/** Interfaz común para clientes stdio y HTTP. */
+export interface McpClient {
+  readonly alive: boolean
+  toolsChanged: boolean
+  initialize(): Promise<void>
+  listTools(): Promise<any[]>
+  callTool(name: string, args: unknown): Promise<any>
+  consumeToolsChanged(): boolean
+  close(): void
+}
+
 type Pending = {
   resolve: (value: any) => void
   reject: (error: Error) => void
@@ -24,6 +45,17 @@ export class StdioMcpClient {
   private readonly pending = new Map<number, Pending>()
   private closed = false
   private failure: Error | null = null
+  toolsChanged = false
+
+  get alive(): boolean {
+    return !this.closed && this.failure === null
+  }
+
+  consumeToolsChanged(): boolean {
+    const changed = this.toolsChanged
+    this.toolsChanged = false
+    return changed
+  }
 
   constructor(config: LocalServerConfig) {
     const environment: Record<string, string | undefined> = { ...process.env }
@@ -52,6 +84,7 @@ export class StdioMcpClient {
     })
     this.proc.on("exit", () => {
       const error = new Error("MCP server terminó antes de responder")
+      this.failure = error
       for (const [, waiter] of this.pending) waiter.reject(error)
       this.pending.clear()
     })
@@ -67,6 +100,10 @@ export class StdioMcpClient {
       try {
         message = JSON.parse(line)
       } catch {
+        continue
+      }
+      if (message.method === "notifications/tools/list_changed") {
+        this.toolsChanged = true
         continue
       }
       if (message.id != null && this.pending.has(message.id)) {
