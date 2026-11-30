@@ -40,20 +40,13 @@ export default Plugin.define({
     const timers = new Map<string, ReturnType<typeof setTimeout>>()
     const disabled: Record<string, boolean> = {}
 
-    const listConfigs = async (): Promise<Map<string, LocalServerConfig>> => {
-      const raw: any = await anyCtx.mcp.list()
-      const arr = Array.isArray(raw)
-        ? raw
-        : (raw?.data ?? raw?.servers ?? raw?.mcp ?? [])
-      const configs = new Map<string, LocalServerConfig>()
-      for (const entry of arr) {
-        // MCPEditor.list() devuelve tuplas [nombre, config].
-        const name = Array.isArray(entry)
-          ? entry[0]
-          : (entry?.name ?? entry?.id)
-        const config = Array.isArray(entry)
-          ? entry[1]
-          : (entry?.config ?? entry)
+    // ctx.mcp.list() es la API de ESTADO ({ data: Mcp.Server[] }), no da la
+    // configuración. La configuración está en editor.list() del transform.
+    const configs = new Map<string, LocalServerConfig>()
+
+    // Un único transform repetible: OpenCode desconecta los servidores en reload.
+    const stateRegistration = await anyCtx.mcp.transform((editor: any) => {
+      for (const [name, config] of editor.list()) {
         if (
           typeof name === "string" &&
           config?.type === "local" &&
@@ -62,12 +55,6 @@ export default Plugin.define({
           configs.set(name, config as LocalServerConfig)
         }
       }
-      console.error(`[lazy-mcp] servidores locales detectados: ${configs.size}`)
-      return configs
-    }
-
-    // Un único transform repetible: OpenCode desconecta los servidores en reload.
-    const stateRegistration = await anyCtx.mcp.transform((editor: any) => {
       for (const [name, value] of Object.entries(disabled)) {
         if (editor.get(name)) {
           editor.update(name, (server: any) => {
@@ -76,8 +63,6 @@ export default Plugin.define({
         }
       }
     })
-
-    const configs = await listConfigs()
     const managed = opts.servers?.length
       ? opts.servers.filter((name) => configs.has(name))
       : [...configs.keys()]

@@ -25,6 +25,12 @@ let mcpTransform
 let toolTransform
 const registeredTools = []
 
+const editor = () => ({
+  list: () => [...servers.entries()],
+  get: (name) => servers.get(name),
+  update: (name, fn) => fn(servers.get(name)),
+})
+
 const ctx = {
   options: {},
   storage: {
@@ -32,17 +38,15 @@ const ctx = {
     set: async (key, value) => stored.set(key, value),
   },
   mcp: {
-    list: async () => [...servers.entries()],
+    list: async () => ({ location: {}, data: [] }),
     transform: async (cb) => {
       mcpTransform = cb
+      cb(editor())
       return { dispose: async () => {} }
     },
     reload: async () => {
       if (!mcpTransform) return
-      mcpTransform({
-        get: (name) => servers.get(name),
-        update: (name, fn) => fn(servers.get(name)),
-      })
+      mcpTransform(editor())
     },
   },
   tool: {
