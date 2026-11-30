@@ -17,7 +17,7 @@ type LazyMcpOptions = {
   servers?: string[]
   /** Ms de inactividad antes de cerrar el proceso MCP. Defecto 300000. */
   idleTimeoutMs?: number
-  /** Cuántos health checks corren a la vez. Defecto 8. */
+  /** Cuántos health checks corren a la vez. Defecto 16. */
   healthConcurrency?: number
 }
 
@@ -41,7 +41,7 @@ export default Plugin.define({
     const anyCtx = ctx as any
     const opts = (ctx.options ?? {}) as LazyMcpOptions
     const idleMs = Math.max(1000, Number(opts.idleTimeoutMs ?? 300_000))
-    const healthConcurrency = Math.max(1, Math.min(32, Number(opts.healthConcurrency ?? 8)))
+    const healthConcurrency = Math.max(1, Math.min(32, Number(opts.healthConcurrency ?? 16)))
     const clients = new Map<string, StdioMcpClient>()
     const timers = new Map<string, ReturnType<typeof setTimeout>>()
     const disabled: Record<string, boolean> = {}
