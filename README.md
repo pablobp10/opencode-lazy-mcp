@@ -43,8 +43,15 @@ Si `servers` se omite, se gestionan todos los MCP configurados.
 ## Desarrollo local
 
 ```sh
-# en el proyecto donde quieras probarlo
-# opencode.json -> "plugins": ["./plugins/opencode-lazy-mcp"]
+npm test        # test determinista con ctx simulado + MCP stdio real
+```
+
+Para probarlo dentro de OpenCode, añade la ruta del repo a `plugins` en el
+`opencode.json` del proyecto donde trabajes. Es una configuración **por proyecto**:
+si trabajas en otro directorio, el plugin no se carga allí.
+
+```jsonc
+{ "plugins": ["/ruta/a/opencode-lazy-mcp"] }
 ```
 
 Requisitos: OpenCode V2 y `@opencode/plugin`.

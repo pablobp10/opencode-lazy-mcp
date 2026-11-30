@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin"
-import { StdioMcpClient, resultText, type LocalServerConfig } from "./mcp-client"
+import { StdioMcpClient, resultText, type LocalServerConfig } from "./mcp-client.ts"
 
 /**
  * Mantiene los MCP locales desconectados de OpenCode y registra sus herramientas

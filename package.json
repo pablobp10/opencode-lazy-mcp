@@ -8,6 +8,9 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "scripts": {
+    "test": "node --experimental-strip-types test/plugin.test.mjs"
+  },
   "files": ["src", "README.md", "LICENSE"],
   "dependencies": {
     "@opencode/plugin": "latest"
