@@ -6,6 +6,9 @@ import { StdioMcpClient, resultText, type LocalServerConfig } from "./mcp-client
  * bajo el MISMO namespace (`tools.<servidor>.<herramienta>`). La llamada se
  * ejecuta directamente contra el proceso MCP por stdio, sin pedir un reintento.
  *
+ * Importante: el plugin se carga ANTES de que OpenCode registre los MCP, así
+ * que la inicialización se reintenta hasta que `editor.list()` los expone.
+ *
  * Los servidores remotos (HTTP) no se gestionan todavía: se dejan intactos.
  */
 
@@ -63,95 +66,125 @@ export default Plugin.define({
         }
       }
     })
-    const managed = opts.servers?.length
-      ? opts.servers.filter((name) => configs.has(name))
-      : [...configs.keys()]
-    for (const name of managed) disabled[name] = true
-    await anyCtx.mcp.reload()
 
-    // Catálogo de herramientas: se obtiene hablando MCP directamente, una vez.
-    const stored = await ctx.storage.get("catalog")
-    const catalog: Catalog = (stored as Catalog) ?? {}
-    let changed = false
-    for (const name of managed) {
-      const config = configs.get(name)!
-      const cached = catalog[name]
-      if (
-        cached?.tools?.length &&
-        JSON.stringify(cached.config) === JSON.stringify(config)
-      ) {
-        continue
-      }
-      const probe = new StdioMcpClient(config)
-      try {
-        await probe.initialize()
-        const tools = await probe.listTools()
-        catalog[name] = {
-          config,
-          tools: tools.map((tool: any) => ({
-            name: String(tool.name),
-            description: tool.description,
-            inputSchema: tool.inputSchema,
-          })),
+    let initialized = false
+    let toolRegistration: any = null
+    let pollTimer: ReturnType<typeof setInterval> | null = null
+
+    const initialize = async (): Promise<void> => {
+      if (initialized) return
+      await anyCtx.mcp.reload()
+      if (configs.size === 0) return
+      initialized = true
+
+      const managed = opts.servers?.length
+        ? opts.servers.filter((name) => configs.has(name))
+        : [...configs.keys()]
+      for (const name of managed) disabled[name] = true
+      await anyCtx.mcp.reload()
+
+      // Catálogo de herramientas: se obtiene hablando MCP directamente, una vez.
+      const stored = await ctx.storage.get("catalog")
+      const catalog: Catalog = (stored as Catalog) ?? {}
+      let changed = false
+      for (const name of managed) {
+        const config = configs.get(name)!
+        const cached = catalog[name]
+        if (
+          cached?.tools?.length &&
+          JSON.stringify(cached.config) === JSON.stringify(config)
+        ) {
+          continue
         }
-        changed = true
-      } catch (error) {
-        console.error(`[lazy-mcp] no se pudo catalogar ${name}:`, error)
-      } finally {
-        probe.close()
-      }
-    }
-    if (changed) await ctx.storage.set("catalog", catalog)
-
-    const clientFor = async (name: string): Promise<StdioMcpClient> => {
-      let client = clients.get(name)
-      if (!client || (client as any).closed) {
-        client = new StdioMcpClient(catalog[name].config)
-        await client.initialize()
-        clients.set(name, client)
-      }
-      const previous = timers.get(name)
-      if (previous) clearTimeout(previous)
-      timers.set(
-        name,
-        setTimeout(() => {
-          const idle = clients.get(name)
-          clients.delete(name)
-          timers.delete(name)
-          idle?.close()
-        }, idleMs),
-      )
-      timers.get(name)?.unref?.()
-      return client
-    }
-
-    const toolRegistration = await anyCtx.tool.transform((editor: any) => {
-      for (const [server, entry] of Object.entries(catalog)) {
-        if (!managed.includes(server)) continue
-        for (const tool of entry.tools) {
-          editor.add({
-            name: tool.name,
-            description: `[lazy:${server}] ${tool.description ?? tool.name}`,
-            input:
-              tool.inputSchema ??
-              ({ type: "object", properties: {}, additionalProperties: true } as any),
-            options: { namespace: server, codemode: true },
-            execute: async (input: unknown) => {
-              const client = await clientFor(server)
-              const result = await client.callTool(tool.name, input)
-              return { content: resultText(result) }
-            },
-          })
+        const probe = new StdioMcpClient(config)
+        try {
+          await probe.initialize()
+          const tools = await probe.listTools()
+          catalog[name] = {
+            config,
+            tools: tools.map((tool: any) => ({
+              name: String(tool.name),
+              description: tool.description,
+              inputSchema: tool.inputSchema,
+            })),
+          }
+          changed = true
+        } catch (error) {
+          console.error(`[lazy-mcp] no se pudo catalogar ${name}:`, error)
+        } finally {
+          probe.close()
         }
       }
-    })
+      if (changed) await ctx.storage.set("catalog", catalog)
+
+      const clientFor = async (name: string): Promise<StdioMcpClient> => {
+        let client = clients.get(name)
+        if (!client || (client as any).closed) {
+          client = new StdioMcpClient(catalog[name].config)
+          await client.initialize()
+          clients.set(name, client)
+        }
+        const previous = timers.get(name)
+        if (previous) clearTimeout(previous)
+        timers.set(
+          name,
+          setTimeout(() => {
+            const idle = clients.get(name)
+            clients.delete(name)
+            timers.delete(name)
+            idle?.close()
+          }, idleMs),
+        )
+        timers.get(name)?.unref?.()
+        return client
+      }
+
+      toolRegistration = await anyCtx.tool.transform((editor: any) => {
+        for (const [server, entry] of Object.entries(catalog)) {
+          if (!managed.includes(server)) continue
+          for (const tool of entry.tools) {
+            editor.add({
+              name: tool.name,
+              description: `[lazy:${server}] ${tool.description ?? tool.name}`,
+              input:
+                tool.inputSchema ??
+                ({ type: "object", properties: {}, additionalProperties: true } as any),
+              options: { namespace: server, codemode: true },
+              execute: async (input: unknown) => {
+                const client = await clientFor(server)
+                const result = await client.callTool(tool.name, input)
+                return { content: resultText(result) }
+              },
+            })
+          }
+        }
+      })
+    }
+
+    await initialize()
+    if (!initialized) {
+      let attempts = 0
+      pollTimer = setInterval(async () => {
+        if (initialized || ++attempts > 60) {
+          if (pollTimer) clearInterval(pollTimer)
+          return
+        }
+        try {
+          await initialize()
+        } catch {
+          /* se reintenta en el siguiente tick */
+        }
+      }, 1000)
+      pollTimer.unref?.()
+    }
 
     return async () => {
+      if (pollTimer) clearInterval(pollTimer)
       for (const timer of timers.values()) clearTimeout(timer)
       timers.clear()
       for (const client of clients.values()) client.close()
       clients.clear()
-      await toolRegistration.dispose()
+      if (toolRegistration) await toolRegistration.dispose()
       await stateRegistration.dispose()
     }
   },
