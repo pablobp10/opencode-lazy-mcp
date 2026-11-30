@@ -10,7 +10,7 @@ import { StdioMcpClient, resultText, type LocalServerConfig } from "./mcp-client
  */
 
 type LazyMcpOptions = {
-  /** Servidores locales a gestionar. Por defecto, todos los configureados. */
+  /** Servidores locales a gestionar. Por defecto, todos los configurados. */
   servers?: string[]
   /** Ms de inactividad antes de cerrar el proceso MCP. Defecto 300000. */
   idleTimeoutMs?: number
