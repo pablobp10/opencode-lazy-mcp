@@ -47,8 +47,13 @@ export default Plugin.define({
         : (raw?.data ?? raw?.servers ?? raw?.mcp ?? [])
       const configs = new Map<string, LocalServerConfig>()
       for (const entry of arr) {
-        const name = entry?.name ?? entry?.id
-        const config = entry?.config ?? entry
+        // MCPEditor.list() devuelve tuplas [nombre, config].
+        const name = Array.isArray(entry)
+          ? entry[0]
+          : (entry?.name ?? entry?.id)
+        const config = Array.isArray(entry)
+          ? entry[1]
+          : (entry?.config ?? entry)
         if (
           typeof name === "string" &&
           config?.type === "local" &&
@@ -57,6 +62,7 @@ export default Plugin.define({
           configs.set(name, config as LocalServerConfig)
         }
       }
+      console.error(`[lazy-mcp] servidores locales detectados: ${configs.size}`)
       return configs
     }
 
