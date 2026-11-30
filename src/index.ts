@@ -1,34 +1,33 @@
 import { Plugin } from "@opencode/plugin"
+import { StdioMcpClient, resultText, type LocalServerConfig } from "./mcp-client"
 
 /**
- * Mantiene los servidores MCP desconectados hasta que se pide una de sus
- * herramientas. Registra herramientas "proxy" en el namespace `lazy_<server>`
- * que, al ejecutarse, conecta el servidor real y pide al modelo que repita la
- * llamada con `tools.<server>.<tool>`.
+ * Mantiene los MCP locales desconectados de OpenCode y registra sus herramientas
+ * bajo el MISMO namespace (`tools.<servidor>.<herramienta>`). La llamada se
+ * ejecuta directamente contra el proceso MCP por stdio, sin pedir un reintento.
  *
- * Limitación del MVP: la primera llamada no reenvía el resultado real; solo
- * conecta y devuelve los argumentos para que el modelo reintente. Ver README.
+ * Los servidores remotos (HTTP) no se gestionan todavía: se dejan intactos.
  */
 
 type LazyMcpOptions = {
-  /** Servidores a gestionar. Por defecto, todos los configurados. */
+  /** Servidores locales a gestionar. Por defecto, todos los configureados. */
   servers?: string[]
-  /** Ms de inactividad antes de desconectar un servidor. Defecto 300000. */
+  /** Ms de inactividad antes de cerrar el proceso MCP. Defecto 300000. */
   idleTimeoutMs?: number
-  /** Ms de espera al catalogar herramientas la primera vez. Defecto 2500. */
-  catalogWaitMs?: number
 }
 
 type CachedTool = {
-  id: string
   name: string
   description?: string
-  input?: unknown
+  inputSchema?: unknown
 }
 
-type Catalog = Record<string, CachedTool[]>
+type CachedServer = {
+  config: LocalServerConfig
+  tools: CachedTool[]
+}
 
-const safe = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, "_")
+type Catalog = Record<string, CachedServer>
 
 export default Plugin.define({
   id: "opencode-lazy-mcp",
@@ -37,21 +36,31 @@ export default Plugin.define({
     const anyCtx = ctx as any
     const opts = (ctx.options ?? {}) as LazyMcpOptions
     const idleMs = Math.max(1000, Number(opts.idleTimeoutMs ?? 300_000))
-    const waitMs = Math.max(100, Number(opts.catalogWaitMs ?? 2_500))
+    const clients = new Map<string, StdioMcpClient>()
     const timers = new Map<string, ReturnType<typeof setTimeout>>()
     const disabled: Record<string, boolean> = {}
 
-    const listServers = async (): Promise<string[]> => {
+    const listConfigs = async (): Promise<Map<string, LocalServerConfig>> => {
       const raw: any = await anyCtx.mcp.list()
       const arr = Array.isArray(raw)
         ? raw
         : (raw?.data ?? raw?.servers ?? raw?.mcp ?? [])
-      return arr
-        .map((s: any) => s?.name ?? s?.id)
-        .filter((n: any): n is string => typeof n === "string" && n.length > 0)
+      const configs = new Map<string, LocalServerConfig>()
+      for (const entry of arr) {
+        const name = entry?.name ?? entry?.id
+        const config = entry?.config ?? entry
+        if (
+          typeof name === "string" &&
+          config?.type === "local" &&
+          Array.isArray(config.command)
+        ) {
+          configs.set(name, config as LocalServerConfig)
+        }
+      }
+      return configs
     }
 
-    // Un solo transform, repetible: el estado se lee en cada reload.
+    // Un único transform repetible: OpenCode desconecta los servidores en reload.
     const stateRegistration = await anyCtx.mcp.transform((editor: any) => {
       for (const [name, value] of Object.entries(disabled)) {
         if (editor.get(name)) {
@@ -62,78 +71,84 @@ export default Plugin.define({
       }
     })
 
-    const setDisabled = async (name: string, value: boolean) => {
-      disabled[name] = value
-      await anyCtx.mcp.reload()
-    }
+    const configs = await listConfigs()
+    const managed = opts.servers?.length
+      ? opts.servers.filter((name) => configs.has(name))
+      : [...configs.keys()]
+    for (const name of managed) disabled[name] = true
+    await anyCtx.mcp.reload()
 
-    const enable = async (name: string) => {
-      await setDisabled(name, false)
-      const old = timers.get(name)
-      if (old) clearTimeout(old)
+    // Catálogo de herramientas: se obtiene hablando MCP directamente, una vez.
+    const stored = await ctx.storage.get("catalog")
+    const catalog: Catalog = (stored as Catalog) ?? {}
+    let changed = false
+    for (const name of managed) {
+      const config = configs.get(name)!
+      const cached = catalog[name]
+      if (
+        cached?.tools?.length &&
+        JSON.stringify(cached.config) === JSON.stringify(config)
+      ) {
+        continue
+      }
+      const probe = new StdioMcpClient(config)
+      try {
+        await probe.initialize()
+        const tools = await probe.listTools()
+        catalog[name] = {
+          config,
+          tools: tools.map((tool: any) => ({
+            name: String(tool.name),
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+          })),
+        }
+        changed = true
+      } catch (error) {
+        console.error(`[lazy-mcp] no se pudo catalogar ${name}:`, error)
+      } finally {
+        probe.close()
+      }
+    }
+    if (changed) await ctx.storage.set("catalog", catalog)
+
+    const clientFor = async (name: string): Promise<StdioMcpClient> => {
+      let client = clients.get(name)
+      if (!client || (client as any).closed) {
+        client = new StdioMcpClient(catalog[name].config)
+        await client.initialize()
+        clients.set(name, client)
+      }
+      const previous = timers.get(name)
+      if (previous) clearTimeout(previous)
       timers.set(
         name,
         setTimeout(() => {
-          void setDisabled(name, true).finally(() => timers.delete(name))
+          const idle = clients.get(name)
+          clients.delete(name)
+          timers.delete(name)
+          idle?.close()
         }, idleMs),
       )
       timers.get(name)?.unref?.()
+      return client
     }
-
-    const all = await listServers()
-    const managed = opts.servers?.length
-      ? opts.servers.filter((name) => all.includes(name))
-      : all
-    if (managed.length === 0) return
-
-    // Catálogo: la primera vez hay conectar brevemente los servidores para
-    // conocer sus herramientas. Se guarda en storage para no repetirlo.
-    const stored = await ctx.storage.get("catalog")
-    const catalog: Catalog = (stored as Catalog) ?? {}
-    const uncached = managed.filter((name) => !catalog[name])
-    if (uncached.length > 0) {
-      for (const name of uncached) await setDisabled(name, false)
-      await new Promise((resolve) => setTimeout(resolve, waitMs))
-      const live: any[] = await anyCtx.tool.list()
-      for (const name of uncached) {
-        catalog[name] = live
-          .filter((tool) => typeof tool?.id === "string" && tool.id.startsWith(name + "_"))
-          .map((tool) => ({
-            id: tool.id,
-            name: String(tool.name ?? tool.displayName ?? tool.id),
-            description: tool.description,
-            input: tool.input,
-          }))
-      }
-      await ctx.storage.set("catalog", catalog)
-      for (const name of uncached) await setDisabled(name, true)
-    }
-
-    // Estado inicial: todo desconectado.
-    for (const name of managed) await setDisabled(name, true)
 
     const toolRegistration = await anyCtx.tool.transform((editor: any) => {
-      for (const server of managed) {
-        for (const tool of catalog[server] ?? []) {
-          const short = tool.name.startsWith(server + "_")
-            ? tool.name.slice(server.length + 1)
-            : tool.name
+      for (const [server, entry] of Object.entries(catalog)) {
+        if (!managed.includes(server)) continue
+        for (const tool of entry.tools) {
           editor.add({
-            name: short,
-            description: `[lazy:${server}] ${tool.description ?? short}. ` +
-              `Al llamarla se conecta ${server}; repite con tools.${server}.${short}.`,
+            name: tool.name,
+            description: `[lazy:${server}] ${tool.description ?? tool.name}`,
             input:
-              tool.input ??
+              tool.inputSchema ??
               ({ type: "object", properties: {}, additionalProperties: true } as any),
-            options: { namespace: "lazy_" + safe(server), codemode: true },
+            options: { namespace: server, codemode: true },
             execute: async (input: unknown) => {
-              await enable(server)
-              return {
-                content:
-                  `Servidor ${server} conectado. Repite la llamada con ` +
-                  `tools.${server}.${short} usando estos argumentos: ` +
-                  JSON.stringify(input ?? {}),
-              }
+              const client = await clientFor(server)
+              const result = await client.callTool(tool.name, input)
+              return { content: resultText(result) }
             },
           })
         }
@@ -143,6 +158,8 @@ export default Plugin.define({
     return async () => {
       for (const timer of timers.values()) clearTimeout(timer)
       timers.clear()
+      for (const client of clients.values()) client.close()
+      clients.clear()
       await toolRegistration.dispose()
       await stateRegistration.dispose()
     }

@@ -8,16 +8,18 @@ Plugin de OpenCode V2 que mantiene los servidores MCP **desconectados** hasta qu
 
 ## Cómo funciona
 
-1. Al cargar, lista los MCP configurados y los deja con `disabled: true` mediante `ctx.mcp.transform` + `ctx.mcp.reload()`.
-2. Registra herramientas proxy en el namespace `lazy_<servidor>` con los esquemas de las herramientas reales (guardados en `ctx.storage`).
-3. Cuando el modelo llama a una herramienta proxy, el plugin conecta ese servidor, programa su desconexión tras `idleTimeoutMs` y devuelve los argumentos.
-4. El modelo repite la llamada con la herramienta real (`tools.<servidor>.<herramienta>`), que ya está disponible.
+1. Al cargar, lista los MCP **locales** configurados y los deja con `disabled: true` mediante un único `ctx.mcp.transform` + `ctx.mcp.reload()` (OpenCode no arranca sus procesos).
+2. Una sola vez, habla directamente con cada servidor por **stdio MCP** (`initialize` + `tools/list`) para guardar esquemas y configuración en `ctx.storage`. Ese proceso se cierra enseguida.
+3. Registra las herramientas bajo el **mismo namespace** que el servidor real: `tools.<servidor>.<herramienta>`. Para el agente es indistinguible.
+4. En cada llamada, el plugin lanza (o reutiliza) el proceso MCP, hace `tools/call` por JSON-RPC y devuelve el resultado real. Tras `idleTimeoutMs` de inactividad cierra el proceso.
 
-## Limitación conocida
+No hay doble paso: la primera llamada ya devuelve el resultado. La API de plugins no expone una forma de invocar una herramienta registrada, por eso el plugin implementa un cliente MCP mínimo en `src/mcp-client.ts` (sin dependencias extra).
 
-La primera llamada **no reenvía el resultado real**: conecta y pide el reintento. Es una decisión del MVP porque la API de plugins expone `ctx.tool.hook("execute.before"/"execute.after")` y `ctx.mcp`, pero no una llamada directa documentada a una herramienta ya registrada. El siguiente paso es eliminar ese doble paso.
+## Limitaciones conocidas
 
-Además, la **primera vez** hay que conectar brevemente los servidores para catalogar sus herramientas; ese arranque inicial sí consume RAM una sola vez. El catálogo se guarda en `storage` y se reutiliza.
+- Solo se gestionan servidores **`type: local`**. Los remotos (HTTP) se dejan como están.
+- El catálogo se obtiene una vez; si el comando/configuración de un servidor cambia, se detecta por comparación y se recataloga.
+- El cliente habla MCP sobre stdio con JSON-RPC delimitado por saltos de línea y negocia `protocolVersion: 2025-11-25`. Servidores muy antiguos podrían necesitar un ajuste.
 
 ## Instalación (cuando se publique)
 
