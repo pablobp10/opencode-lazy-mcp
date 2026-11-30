@@ -80,22 +80,14 @@ export default Plugin.define({
       const managed = opts.servers?.length
         ? opts.servers.filter((name) => configs.has(name))
         : [...configs.keys()]
-      for (const name of managed) disabled[name] = true
-      await anyCtx.mcp.reload()
 
-      // Catálogo de herramientas: se obtiene hablando MCP directamente, una vez.
+      // Health check: arrancar cada MCP, verificar initialize + tools/list y
+      // cerrarlo enseguida. Solo se apaga el que pasa la comprobación.
       const stored = await ctx.storage.get("catalog")
       const catalog: Catalog = (stored as Catalog) ?? {}
-      let changed = false
+      const healthy = new Set<string>()
       for (const name of managed) {
         const config = configs.get(name)!
-        const cached = catalog[name]
-        if (
-          cached?.tools?.length &&
-          JSON.stringify(cached.config) === JSON.stringify(config)
-        ) {
-          continue
-        }
         const probe = new StdioMcpClient(config)
         try {
           await probe.initialize()
@@ -108,14 +100,22 @@ export default Plugin.define({
               inputSchema: tool.inputSchema,
             })),
           }
-          changed = true
+          healthy.add(name)
         } catch (error) {
-          console.error(`[lazy-mcp] no se pudo catalogar ${name}:`, error)
+          console.error(
+            `[lazy-mcp] health check falló para ${name}: se deja bajo gestión normal de OpenCode`,
+            error,
+          )
+          delete catalog[name]
         } finally {
           probe.close()
         }
       }
-      if (changed) await ctx.storage.set("catalog", catalog)
+      await ctx.storage.set("catalog", catalog)
+
+      // Apagar solo los verificados. Los fallidos siguen conectados por OpenCode.
+      for (const name of healthy) disabled[name] = true
+      await anyCtx.mcp.reload()
 
       const clientFor = async (name: string): Promise<StdioMcpClient> => {
         let client = clients.get(name)
@@ -141,7 +141,7 @@ export default Plugin.define({
 
       toolRegistration = await anyCtx.tool.transform((editor: any) => {
         for (const [server, entry] of Object.entries(catalog)) {
-          if (!managed.includes(server)) continue
+          if (!healthy.has(server)) continue
           for (const tool of entry.tools) {
             editor.add({
               name: tool.name,

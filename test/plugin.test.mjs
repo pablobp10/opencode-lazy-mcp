@@ -20,6 +20,7 @@ const mockServer = path.join(here, "mock-mcp.cjs")
 const stored = new Map()
 const servers = new Map([
   ["stub", { type: "local", command: [process.execPath, mockServer], environment: {}, cwd: undefined }],
+  ["bad", { type: "local", command: ["/no/existe/mcp-server"], environment: {}, cwd: undefined }],
 ])
 let mcpTransform
 let toolTransform
@@ -69,8 +70,9 @@ const assert = (cond, message) => {
   console.log("OK  " + message)
 }
 
-assert(servers.get("stub").disabled === true, "servidor queda disabled tras setup")
-assert(registeredTools.length === 1, "registra una herramienta")
+assert(servers.get("stub").disabled === true, "servidor sano queda disabled tras setup")
+assert(servers.get("bad").disabled === undefined, "servidor que falla NO se desactiva")
+assert(registeredTools.length === 1, "registra herramientas solo del servidor sano")
 const tool = registeredTools[0]
 assert(tool.name === "echo", "nombre de herramienta: echo")
 assert(tool.options.namespace === "stub", "namespace real: stub")

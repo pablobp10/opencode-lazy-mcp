@@ -41,12 +41,13 @@
 
 | Paso | 👀 En cristiano | 🔧 Técnicamente |
 |---|---|---|
-| 1 | Al arrancar, apaga todos los MCPs. | `ctx.mcp.list()` devuelve tuplas `[nombre, config]`; un único `ctx.mcp.transform` escribe `disabled = true` y `ctx.mcp.reload()` reconcilia el ciclo de vida. |
-| 2 | Aprende una sola vez qué herramientas ofrece cada uno. | `initialize` + `tools/list` por stdio; esquemas y configuración se guardan en `ctx.storage` con clave `catalog`. |
-| 3 | Pone los botones en el mismo sitio de siempre. | `ctx.tool.transform` registra cada herramienta con `options.namespace = <servidor>`, es decir `tools.<servidor>.<herramienta>`. |
-| 4 | Al pulsar un botón, enciende ese MCP y le pasa la orden. | `spawn(command)`, handshake MCP, `tools/call` y conversión del result a `{ content }`. El proceso se reutiliza y se cierra tras `idleTimeoutMs`. |
+| 1 | Espera a que OpenCode haya registrado los MCP. | El plugin se carga antes de que existan; sondea `editor.list()` dentro de `ctx.mcp.transform` hasta que aparecen las configuraciones (máx. 60 s). |
+| 2 | Enciende cada nevera, comprueba que funciona y la cierra. | **Health check**: por cada servidor local, `initialize` + `tools/list` por stdio. Solo los que responden se marcan como sanos; esquemas y configuración se guardan en `ctx.storage` con clave `catalog`. |
+| 3 | Deja encendidas las neveras que fallaron y apaga solo las que funcionan. | Los servidores sin health check correcto **no se añaden a `disabled`**: siguen bajo gestión normal de OpenCode, así que no se pierde funcionalidad. |
+| 4 | Pone los botones en el mismo sitio de siempre. | `ctx.tool.transform` registra las herramientas de los servidores sanos con `options.namespace = <servidor>`, es decir `tools.<servidor>.<herramienta>`. |
+| 5 | Al pulsar un botón, enciende ese MCP y le pasa la orden. | `spawn(command)`, handshake MCP, `tools/call` y conversión del result a `{ content }`. El proceso se reutiliza y se cierra tras `idleTimeoutMs`. |
 
-> **Nota de diseño:** el catálogo se guarda en `storage` (no en la config), así que no ensucia tu `opencode.json`. Si cambias el comando de un servidor, se detecta la diferencia y se vuelve a catalogar.
+> **Nota de diseño:** el health check se hace en cada arranque, así que un servidor que antes fallaba puede recuperarse y viceversa. El catálogo resultante se guarda en `storage` (no en la config), para no ensuciar tu `opencode.json`. Los fallos se registran en el log como `[lazy-mcp] health check falló para <nombre>`.
 
 ---
 
@@ -133,7 +134,7 @@ El test usa un `ctx` simulado (`mcp`, `tool`, `storage`) y un servidor MCP stdio
 | 👀 En cristiano | 🔧 Técnicamente |
 |---|---|
 | Solo funciona con MCPs que se ejecutan como comando local. | Los servidores `type: remote` (Streamable HTTP) se dejan intactos: necesitarían un cliente HTTP distinto. |
-| La primera vez tarda un poco más. | Hay que arrancar cada servidor una vez para leer `tools/list`; luego el catálogo se reutiliza desde `storage`. |
+| El arranque tarda un poco más. | El health check arranca cada servidor una vez para verificarlo y leer `tools/list`; es el precio de comprobar que todos funcionan antes de apagarlos. |
 | Un servidor muy antiguo podría no entenderse. | El handshake negocia `protocolVersion: 2025-11-25`. |
 | En Android el watcher de directorios no está soportado. | OpenCode vigila los archivos `src/*.ts` con backend `node`; el directorio da `watcher backend not supported`, pero la carga del plugin funciona (verificado en el log). |
 

@@ -23,6 +23,7 @@ export class StdioMcpClient {
   private nextId = 1
   private readonly pending = new Map<number, Pending>()
   private closed = false
+  private failure: Error | null = null
 
   constructor(config: LocalServerConfig) {
     const environment: Record<string, string | undefined> = { ...process.env }
@@ -44,10 +45,14 @@ export class StdioMcpClient {
     })
     // Muchos servidores escriben logs aquí; hay que consumirlos para no bloquear.
     this.proc.stderr?.on("data", () => {})
+    this.proc.on("error", (error: Error) => {
+      this.failure = error
+      for (const [, waiter] of this.pending) waiter.reject(error)
+      this.pending.clear()
+    })
     this.proc.on("exit", () => {
-      for (const [, waiter] of this.pending) {
-        waiter.reject(new Error("MCP server terminó antes de responder"))
-      }
+      const error = new Error("MCP server terminó antes de responder")
+      for (const [, waiter] of this.pending) waiter.reject(error)
       this.pending.clear()
     })
   }
@@ -78,6 +83,7 @@ export class StdioMcpClient {
 
   private send(method: string, params: unknown, notification = false): Promise<any> {
     if (this.closed) return Promise.reject(new Error("MCP client cerrado"))
+    if (this.failure) return Promise.reject(this.failure)
     const id = notification ? undefined : this.nextId++
     const payload: Record<string, unknown> = { jsonrpc: "2.0", method, params }
     if (id !== undefined) payload.id = id
