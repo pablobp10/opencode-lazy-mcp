@@ -17,6 +17,8 @@ type LazyMcpOptions = {
   servers?: string[]
   /** Ms de inactividad antes de cerrar el proceso MCP. Defecto 300000. */
   idleTimeoutMs?: number
+  /** Cuántos health checks corren a la vez. Defecto 8. */
+  healthConcurrency?: number
 }
 
 type CachedTool = {
@@ -39,6 +41,7 @@ export default Plugin.define({
     const anyCtx = ctx as any
     const opts = (ctx.options ?? {}) as LazyMcpOptions
     const idleMs = Math.max(1000, Number(opts.idleTimeoutMs ?? 300_000))
+    const healthConcurrency = Math.max(1, Math.min(32, Number(opts.healthConcurrency ?? 8)))
     const clients = new Map<string, StdioMcpClient>()
     const timers = new Map<string, ReturnType<typeof setTimeout>>()
     const disabled: Record<string, boolean> = {}
@@ -86,31 +89,39 @@ export default Plugin.define({
       const stored = await ctx.storage.get("catalog")
       const catalog: Catalog = (stored as Catalog) ?? {}
       const healthy = new Set<string>()
-      for (const name of managed) {
-        const config = configs.get(name)!
-        const probe = new StdioMcpClient(config)
-        try {
-          await probe.initialize()
-          const tools = await probe.listTools()
-          catalog[name] = {
-            config,
-            tools: tools.map((tool: any) => ({
-              name: String(tool.name),
-              description: tool.description,
-              inputSchema: tool.inputSchema,
-            })),
+      const queue = [...managed]
+      let cursor = 0
+      const worker = async () => {
+        while (cursor < queue.length) {
+          const name = queue[cursor++]
+          const config = configs.get(name)!
+          const probe = new StdioMcpClient(config)
+          try {
+            await probe.initialize()
+            const tools = await probe.listTools()
+            catalog[name] = {
+              config,
+              tools: tools.map((tool: any) => ({
+                name: String(tool.name),
+                description: tool.description,
+                inputSchema: tool.inputSchema,
+              })),
+            }
+            healthy.add(name)
+          } catch (error) {
+            console.error(
+              `[lazy-mcp] health check falló para ${name}: se deja bajo gestión normal de OpenCode`,
+              error,
+            )
+            delete catalog[name]
+          } finally {
+            probe.close()
           }
-          healthy.add(name)
-        } catch (error) {
-          console.error(
-            `[lazy-mcp] health check falló para ${name}: se deja bajo gestión normal de OpenCode`,
-            error,
-          )
-          delete catalog[name]
-        } finally {
-          probe.close()
         }
       }
+      await Promise.all(
+        Array.from({ length: Math.min(healthConcurrency, queue.length) }, () => worker()),
+      )
       await ctx.storage.set("catalog", catalog)
 
       // Apagar solo los verificados. Los fallidos siguen conectados por OpenCode.

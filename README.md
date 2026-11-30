@@ -113,6 +113,7 @@ También puedes usar el CLI: `opencode plugin add opencode-lazy-mcp`.
 |---|---|---|---|
 | `servers` | Qué neveras quieres que gestione. Si no lo dices, todas las que sean locales. | Filtra los nombres devueltos por `ctx.mcp.list()`; solo acepta `type: local` con `command` array. | todos los MCP locales |
 | `idleTimeoutMs` | Cuánto tarda en apagarse un MCP después de usarlo. | Temporizador `unref()` por servidor; al vencer, `client.close()` (SIGTERM). | `300000` (5 min) |
+| `healthConcurrency` | Cuántos MCPs se comprueban a la vez al arrancar. | Pool de workers con límite (1–32) sobre la cola de servidores; `Promise.all` de los workers. | `8` |
 
 ---
 
@@ -134,7 +135,7 @@ El test usa un `ctx` simulado (`mcp`, `tool`, `storage`) y un servidor MCP stdio
 | 👀 En cristiano | 🔧 Técnicamente |
 |---|---|
 | Solo funciona con MCPs que se ejecutan como comando local. | Los servidores `type: remote` (Streamable HTTP) se dejan intactos: necesitarían un cliente HTTP distinto. |
-| El arranque tarda un poco más. | El health check arranca cada servidor una vez para verificarlo y leer `tools/list`; es el precio de comprobar que todos funcionan antes de apagarlos. |
+| El arranque tarda unos segundos. | El health check arranca cada servidor una vez para verificarlo y leer `tools/list`, en paralelo (8 por defecto, configurable con `healthConcurrency`). Es el precio de comprobar que todos funcionan antes de apagarlos. |
 | Un servidor muy antiguo podría no entenderse. | El handshake negocia `protocolVersion: 2025-11-25`. |
 | En Android el watcher de directorios no está soportado. | OpenCode vigila los archivos `src/*.ts` con backend `node`; el directorio da `watcher backend not supported`, pero la carga del plugin funciona (verificado en el log). |
 
