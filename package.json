@@ -5,13 +5,19 @@
   "type": "module",
   "license": "MIT",
   "keywords": ["opencode", "opencode-plugin", "mcp", "lazy-loading"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pablobp10/opencode-lazy-mcp.git"
+  },
+  "homepage": "https://github.com/pablobp10/opencode-lazy-mcp#readme",
+  "bugs": "https://github.com/pablobp10/opencode-lazy-mcp/issues",
   "exports": {
     ".": "./src/index.ts"
   },
   "scripts": {
     "test": "node --experimental-strip-types test/plugin.test.mjs"
   },
-  "files": ["src", "README.md", "LICENSE"],
+  "files": ["src", "docs", "README.md", "LICENSE"],
   "dependencies": {
     "@opencode/plugin": "latest"
   }

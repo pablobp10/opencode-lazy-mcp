@@ -1,27 +1,98 @@
-# opencode-lazy-mcp
+![opencode-lazy-mcp](docs/banner.svg)
 
-Plugin de OpenCode V2 que mantiene los servidores MCP **desconectados** hasta que se solicita una de sus herramientas. Objetivo: no pagar RAM de 34 procesos MCP cuando no se usan, sin cambiar de perfil ni de agente.
+<p align="center">
+  <img src="https://img.shields.io/npm/v/opencode-lazy-mcp?color=3F51B5&style=flat-square&label=npm" alt="npm">
+  <img src="https://img.shields.io/badge/engine-OpenCode%20V2-00BCD4?style=flat-square" alt="OpenCode V2">
+  <img src="https://img.shields.io/badge/build-tests%20pass-4CAF50?style=flat-square" alt="tests">
+  <img src="https://img.shields.io/badge/license-MIT-FF4081?style=flat-square" alt="MIT">
+  <img src="https://img.shields.io/badge/where-Termux%20%2F%20Android-3F51B5?style=flat-square" alt="platform">
+</p>
 
-## Estado
+> **En una frase:** tus servidores MCP dejan de ocupar RAM mientras no los usas, y el agente sigue llamando a `tools.<servidor>.<herramienta>` como si nada hubiera cambiado.
 
-**MVP / trabajo en curso.** Repo local, aún no publicado en GitHub ni en npm. Nombre provisional.
+---
 
-## Cómo funciona
+## 💡 ¿Qué problema resuelve?
 
-1. Al cargar, lista los MCP **locales** configurados y los deja con `disabled: true` mediante un único `ctx.mcp.transform` + `ctx.mcp.reload()` (OpenCode no arranca sus procesos).
-2. Una sola vez, habla directamente con cada servidor por **stdio MCP** (`initialize` + `tools/list`) para guardar esquemas y configuración en `ctx.storage`. Ese proceso se cierra enseguida.
-3. Registra las herramientas bajo el **mismo namespace** que el servidor real: `tools.<servidor>.<herramienta>`. Para el agente es indistinguible.
-4. En cada llamada, el plugin lanza (o reutiliza) el proceso MCP, hace `tools/call` por JSON-RPC y devuelve el resultado real. Tras `idleTimeoutMs` de inactividad cierra el proceso.
+| 👀 En cristiano | 🔧 Técnicamente |
+|---|---|
+| Tienes 34 MCPs configurados. Aunque no los uses, están ahí, comiendo memoria como 34 neveras encendidas. En un móvil eso se nota: menos RAM para el modelo local. | Cada MCP `type: local` es un **proceso hijo persistente** que OpenCode arranca en el `setup` y mantiene vivo por stdio durante toda la sesión. 34 entradas → 18–32 procesos reales (dispatcher → `npx` → servidor → bridge Python), con 0,6–4,4 GiB de RSS. |
+| Con este plugin, las neveras están apagadas. Cuando pides algo de una, se enciende sola, se usa y se apaga al rato. | El plugin pone `disabled: true` en la config de cada MCP vía `ctx.mcp.transform`, y registra las herramientas él mismo bajo el **mismo namespace**, ejecutándolas con un cliente MCP propio por stdio. |
 
-No hay doble paso: la primera llamada ya devuelve el resultado. La API de plugins no expone una forma de invocar una herramienta registrada, por eso el plugin implementa un cliente MCP mínimo en `src/mcp-client.ts` (sin dependencias extra).
+**Resultado:** no cambias de perfil, no cambias de agente, no cambias de herramientas. Solo hay menos procesos vivos.
 
-## Limitaciones conocidas
+---
 
-- Solo se gestionan servidores **`type: local`**. Los remotos (HTTP) se dejan como están.
-- El catálogo se obtiene una vez; si el comando/configuración de un servidor cambia, se detecta por comparación y se recataloga.
-- El cliente habla MCP sobre stdio con JSON-RPC delimitado por saltos de línea y negocia `protocolVersion: 2025-11-25`. Servidores muy antiguos podrían necesitar un ajuste.
+## 🧠 Cómo funciona
 
-## Instalación (cuando se publique)
+```text
+   OpenCode              Plugin                     Servidor MCP real
+   (agente)          (lazy-mcp)                    (proceso hijo)
+      │                   │                               │
+      │ tools.github.*    │                               │  ⏰ dormido
+      ├──────────────────►│                               │
+      │                   │  spawn + initialize           │
+      │                   ├──────────────────────────────►│  ⚡ despierta
+      │                   │  tools/call (JSON-RPC)        │
+      │                   │◄──────────────────────────────┤
+      │  resultado real   │                               │
+      │◄──────────────────┤  idleTimeoutMs → SIGTERM      │  💤 se duerme
+```
+
+| Paso | 👀 En cristiano | 🔧 Técnicamente |
+|---|---|---|
+| 1 | Al arrancar, apaga todos los MCPs. | `ctx.mcp.list()` devuelve tuplas `[nombre, config]`; un único `ctx.mcp.transform` escribe `disabled = true` y `ctx.mcp.reload()` reconcilia el ciclo de vida. |
+| 2 | Aprende una sola vez qué herramientas ofrece cada uno. | `initialize` + `tools/list` por stdio; esquemas y configuración se guardan en `ctx.storage` con clave `catalog`. |
+| 3 | Pone los botones en el mismo sitio de siempre. | `ctx.tool.transform` registra cada herramienta con `options.namespace = <servidor>`, es decir `tools.<servidor>.<herramienta>`. |
+| 4 | Al pulsar un botón, enciende ese MCP y le pasa la orden. | `spawn(command)`, handshake MCP, `tools/call` y conversión del result a `{ content }`. El proceso se reutiliza y se cierra tras `idleTimeoutMs`. |
+
+> **Nota de diseño:** el catálogo se guarda en `storage` (no en la config), así que no ensucia tu `opencode.json`. Si cambias el comando de un servidor, se detecta la diferencia y se vuelve a catalogar.
+
+---
+
+## 🧩 Instalación
+
+### 1. Paquete npm
+
+```sh
+npm install -g opencode-lazy-mcp
+```
+
+### 2. Con LabSys (igual que el resto de tus plugins)
+
+LabSys hace lo mismo —`npm install -g`— y además lo anota en tu `requirements.txt` como Infrastructure-as-Code:
+
+```sh
+labsys npm opencode-lazy-mcp
+```
+
+> **En cristiano:** `labsys` es tu gestor de paquetes del laboratorio: instala y deja constancia escrita. **Técnicamente:** la función `labsys` de `~/.bashrc` llama a `npm install -g "$@"` con `OS_TAG="npm"` y registra el paquete en el manifiesto unificado.
+
+### 3. Activar en OpenCode
+
+Añade el plugin a la **config del proyecto donde trabajes**:
+
+```jsonc
+{
+  "plugins": ["opencode-lazy-mcp"]
+}
+```
+
+O, si estás desarrollando desde el repo:
+
+```jsonc
+{
+  "plugins": ["/ruta/a/opencode-lazy-mcp"]
+}
+```
+
+> **Importante:** la configuración de plugins es **por proyecto**. Si trabajas en otro directorio, el plugin no se carga allí. Si lo quieres en todos lados, añade la entrada a `~/.config/opencode/opencode.json`.
+
+También puedes usar el CLI: `opencode plugin add opencode-lazy-mcp`.
+
+---
+
+## ⚙️ Configuración
 
 ```jsonc
 {
@@ -29,35 +100,72 @@ No hay doble paso: la primera llamada ya devuelve el resultado. La API de plugin
     {
       "package": "opencode-lazy-mcp",
       "options": {
-        "servers": ["chrome-devtools", "playwright", "github"],
-        "idleTimeoutMs": 300000,
-        "catalogWaitMs": 2500
+        "servers": ["github", "rea", "chrome-devtools"],
+        "idleTimeoutMs": 300000
       }
     }
   ]
 }
 ```
 
-Si `servers` se omite, se gestionan todos los MCP configurados.
+| Opción | 👀 En cristiano | 🔧 Técnicamente | Defecto |
+|---|---|---|---|
+| `servers` | Qué neveras quieres que gestione. Si no lo dices, todas las que sean locales. | Filtra los nombres devueltos por `ctx.mcp.list()`; solo acepta `type: local` con `command` array. | todos los MCP locales |
+| `idleTimeoutMs` | Cuánto tarda en apagarse un MCP después de usarlo. | Temporizador `unref()` por servidor; al vencer, `client.close()` (SIGTERM). | `300000` (5 min) |
 
-## Desarrollo local
+---
 
-```sh
-npm test        # test determinista con ctx simulado + MCP stdio real
+## ✅ Pruebas
+
+| Prueba | 👀 En cristiano | 🔧 Comando / resultado |
+|---|---|---|
+| Sintaxis | Que el código no tenga errores de escritura. | `node --experimental-strip-types --check src/*.ts` → OK |
+| Cliente MCP | Que sepa hablar con un servidor de verdad. | `initialize` + `tools/list` + `tools/call` contra un mock stdio → `ECO:hola` |
+| Plugin completo | Que apague, registre y devuelva el resultado real. | `npm test` → 5 aserciones OK |
+| Carga en OpenCode | Que el host lo reconozca como plugin. | `opencode plugin list` (dentro del proyecto) → `opencode-lazy-mcp  local  …` |
+
+El test usa un `ctx` simulado (`mcp`, `tool`, `storage`) y un servidor MCP stdio real, así que no depende de que haya red ni de modelos cargados.
+
+---
+
+## ⚠️ Limitaciones (honestidad antes que magia)
+
+| 👀 En cristiano | 🔧 Técnicamente |
+|---|---|
+| Solo funciona con MCPs que se ejecutan como comando local. | Los servidores `type: remote` (Streamable HTTP) se dejan intactos: necesitarían un cliente HTTP distinto. |
+| La primera vez tarda un poco más. | Hay que arrancar cada servidor una vez para leer `tools/list`; luego el catálogo se reutiliza desde `storage`. |
+| Un servidor muy antiguo podría no entenderse. | El handshake negocia `protocolVersion: 2025-11-25`. |
+| En Android el watcher de directorios no está soportado. | OpenCode vigila los archivos `src/*.ts` con backend `node`; el directorio da `watcher backend not supported`, pero la carga del plugin funciona (verificado en el log). |
+
+---
+
+## 📁 Estructura
+
+```text
+opencode-lazy-mcp/
+├── docs/banner.svg       # cabecera visual (estilo Material)
+├── src/
+│   ├── index.ts          # plugin: config MCP, catálogo, registro de herramientas
+│   └── mcp-client.ts     # cliente MCP mínimo por stdio, sin dependencias
+├── test/
+│   ├── plugin.test.mjs   # test determinista con ctx simulado
+│   └── mock-mcp.cjs      # servidor MCP de prueba
+├── package.json
+├── tsconfig.json
+└── README.md
 ```
 
-Para probarlo dentro de OpenCode, añade la ruta del repo a `plugins` en el
-`opencode.json` del proyecto donde trabajes. Es una configuración **por proyecto**:
-si trabajas en otro directorio, el plugin no se carga allí.
+---
 
-```jsonc
-{ "plugins": ["/ruta/a/opencode-lazy-mcp"] }
-```
+## 🚀 Publicación
 
-Requisitos: OpenCode V2 y `@opencode/plugin`.
+- **GitHub:** `github.com/pablobp10/opencode-lazy-mcp`
+- **npm:** `opencode-lazy-mcp`
 
-## Publicación prevista
+El paquete publica `src/` tal cual (TypeScript). OpenCode lo carga directamente desde el export `.`, igual que los plugins locales.
 
-- GitHub: repo `opencode-lazy-mcp` (nombre definitivo por decidir).
-- npm: `npm publish` con `src/index.ts` como export `.`.
-- Instalación por `opencode plugin add opencode-lazy-mcp` o `github:usuario/opencode-lazy-mcp`.
+---
+
+## 📄 Licencia
+
+MIT — puedes usarlo, modificarlo y publicarlo; solo mantén el aviso de copyright.
