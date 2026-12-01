@@ -1,0 +1,38 @@
+name: Sync sponsors list
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse sponsors from README
+        run: |
+          node - <<'NODE'
+          const fs = require('fs');
+          const readme = fs.readFileSync('README.md', 'utf8');
+          const match = readme.match(/<!-- sponsors -->\n([\s\S]*?)\n<!-- sponsors -->/);
+          const block = match ? match[1] : '';
+          const sponsors = [...new Set([...block.matchAll(/github\.com\/([A-Za-z0-9-]+)/g)].map(m => m[1]))];
+          fs.writeFileSync('.github/sponsors.json', JSON.stringify(sponsors.sort(), null, 2) + '\n');
+          NODE
+
+      - name: Commit and push changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add .github/sponsors.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "chore: sync sponsors list"
+            git push
+          fi
