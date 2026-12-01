@@ -1,6 +1,7 @@
 name: Update sponsors list
 
 on:
+  workflow_dispatch:
   sponsorship:
     types: [created, cancelled, tier_changed, edited]
 
@@ -18,12 +19,17 @@ jobs:
           SPONSOR: ${{ github.event.sponsorship.sponsor.login }}
           ACTION: ${{ github.event.action }}
         run: |
+          if [ -z "${SPONSOR}" ]; then
+            echo "No sponsor in payload; skipping"
+            exit 0
+          fi
+
           node - <<'NODE'
           const fs = require('fs');
           const file = '.github/sponsors.json';
           const list = JSON.parse(fs.readFileSync(file, 'utf8'));
           const sponsor = process.env.SPONSOR;
-          const action = process.env.ACTION;
+          const action = process.env.ACTION || 'created';
           const sponsors = new Set(list);
 
           if (action === 'cancelled') {
