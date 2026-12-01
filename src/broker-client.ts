@@ -27,9 +27,9 @@ const isPidAlive = (pid: number): boolean => {
 
 const resolveBrokerScript = (): { path: string; typescript: boolean } => {
   const base = new URL(".", import.meta.url)
-  const js = new URL("./broker.js", base)
+  const js = new URL("./broker-main.js", base)
   if (fs.existsSync(js)) return { path: decodeURIComponent(js.pathname), typescript: false }
-  const ts = new URL("./broker.ts", base)
+  const ts = new URL("./broker-main.ts", base)
   return { path: decodeURIComponent(ts.pathname), typescript: true }
 }
 
@@ -100,7 +100,7 @@ export const ensureBroker = async (): Promise<string> => {
     const args = script.typescript
       ? ["--experimental-strip-types", script.path]
       : [script.path]
-    const child = spawn(process.execPath, args, {
+    const child = spawn("node", args, {
       detached: true,
       stdio: "ignore",
       env: { ...process.env, BROKER_SOCKET_PATH: socketPath },

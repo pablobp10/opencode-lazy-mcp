@@ -1,6 +1,6 @@
 {
   "name": "opencode-lazy-mcp",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "OpenCode plugin that keeps MCP servers disconnected until a tool from them is requested",
   "type": "module",
   "license": "MIT",
@@ -42,6 +42,6 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
-    "opencode-lazy-mcp-broker": "dist/broker.js"
+    "opencode-lazy-mcp-broker": "dist/broker-main.js"
   }
 }
