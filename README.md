@@ -1,6 +1,6 @@
 > 🌐 Languages: English | [Español](README.es.md)
 
-![opencode-lazy-mcp](docs/banner.svg)
+![opencode-lazy-mcp](docs/banner.en.svg)
 
 <div align="center">
   <a href="https://star-history.com/#pablobp10/opencode-lazy-mcp&Date">
