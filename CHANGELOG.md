@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to this project are documented here.
+
+## [0.1.10] - 2026-11-30
+
+### Added
+- Per-MCP concurrency semaphore and FIFO queue.
+- `maxConcurrentCalls` and `maxQueuedCalls` options.
+
+## [0.1.9] - 2026-11-30
+
+### Added
+- Shared broker for MCP processes.
+- Process groups, CI packaging, live config, finer permissions, compiled JS and smart health cache.
+
+## [0.1.6] - 2026-11-29
+
+### Added
+- Client recovery and retry.
+- Permission enforcement.
+- Streamable HTTP client for remote MCPs.
+- `/lazy-mcp-status` command.
+- Health cache and schema refresh on `tools/list_changed`.
+
+## [0.1.3] - 2026-11-28
+
+### Added
+- Per-server health check.
+- Failed servers remain under OpenCode management.
+
+## [0.1.2] - 2026-11-27
+
+### Added
+- Direct stdio MCP client calls without retry prompt.

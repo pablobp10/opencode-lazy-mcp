@@ -11,6 +11,10 @@
   <img src="https://img.shields.io/badge/where-Termux%20%2F%20Android-3F51B5?style=flat-square" alt="platform">
 </p>
 
+<div align="center">
+  <img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11eb-908a-139a6b914685.gif" width="100%">
+</div>
+
 > **En una frase:** tus servidores MCP dejan de ocupar RAM mientras no los usas, y el agente sigue llamando a `tools.<servidor>.<herramienta>` como si nada hubiera cambiado.
 
 ---
@@ -50,7 +54,6 @@
 | 4 | Pone los botones en el mismo sitio de siempre. | `ctx.tool.transform` registra las herramientas de los servidores sanos con `options.namespace = <servidor>`, es decir `tools.<servidor>.<herramienta>`. |
 | 5 | Al pulsar un botón, comprueba permisos y ejecuta. | `ctx.permission.assert` con la acción `<servidor>_<herramienta>`; luego `tools/call` directo. Si el cliente murió, se descarta y se reintenta una vez. |
 | 6 | Si el servidor avisa de cambios, actualiza los esquemas. | `notifications/tools/list_changed` dispara `tools/list` + `ctx.tool.reload()`, sin reiniciar OpenCode. |
-| 7 | Muestra un informe cuando se pide. | Comando `/lazy-mcp-status` (con barra inicial; solo disponible si el plugin está cargado en el proyecto): salud, llamadas, reintentos, clientes vivos y último health. |
 
 > **Nota de diseño:** el health check se hace en cada arranque, así que un servidor que antes fallaba puede recuperarse y viceversa. El catálogo resultante se guarda en `storage` (no en la config), para no ensuciar tu `opencode.json`. Los fallos se registran en el log como `[lazy-mcp] health check falló para <nombre>`.
 
@@ -203,6 +206,22 @@ If you find `opencode-lazy-mcp` useful, consider supporting its development. Eve
 Your support helps maintain and improve `opencode-lazy-mcp`. It covers hosting, development time, and keeps the project free and open for everyone.
 
 Thank you to all our sponsors and backers! 🙏
+
+---
+
+## 🤝 Contribuir
+
+Las contribuciones son bienvenidas. Ver [CONTRIBUTING.md](CONTRIBUTING.md) y [CHANGELOG.md](CHANGELOG.md).
+
+---
+
+## ⭐ Historial de estrellas
+
+<div align="center">
+  <a href="https://star-history.com/#pablobp10/opencode-lazy-mcp&Date">
+    <img src="https://api.star-history.com/svg?repos=pablobp10/opencode-lazy-mcp&type=Date" alt="Gráfico de estrellas" width="100%">
+  </a>
+</div>
 
 ---
 

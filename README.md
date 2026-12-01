@@ -11,6 +11,10 @@
   <img src="https://img.shields.io/badge/where-Termux%20%2F%20Android-3F51B5&style=flat-square" alt="platform">
 </p>
 
+<div align="center">
+  <img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11eb-908a-139a6b914685.gif" width="100%">
+</div>
+
 > **In one sentence:** your MCP servers stop using RAM while idle, and the agent keeps calling `tools.<server>.<tool>` as if nothing changed.
 
 ---
@@ -50,7 +54,6 @@
 | 4 | Puts the buttons back in the usual place. | `ctx.tool.transform` registers healthy servers' tools with `options.namespace = <server>`, i.e. `tools.<server>.<tool>`. |
 | 5 | When you press a button, checks permissions and runs it. | `ctx.permission.assert` with action `<server>_<tool>`; then direct `tools/call`. If the client died, it is discarded and retried once. |
 | 6 | If the server announces changes, schemas are refreshed. | `notifications/tools/list_changed` triggers `tools/list` + `ctx.tool.reload()`, without restarting OpenCode. |
-| 7 | Shows a report when requested. | `/lazy-mcp-status` command (with leading slash; only available when the plugin is loaded in the project): health, calls, retries, live clients and last health check. |
 
 > **Design note:** the health check runs on every startup, so a server that failed before can recover and vice versa. The resulting catalog is stored in `storage` (not in config), to avoid polluting your `opencode.json`. Failures are logged as `[lazy-mcp] health check failed for <name>`.
 
@@ -203,6 +206,22 @@ If you find `opencode-lazy-mcp` useful, consider supporting its development. Eve
 Your support helps maintain and improve `opencode-lazy-mcp`. It covers hosting, development time, and keeps the project free and open for everyone.
 
 Thank you to all our sponsors and backers! 🙏
+
+---
+
+## 🤝 Contributing
+
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+
+---
+
+## ⭐ Star history
+
+<div align="center">
+  <a href="https://star-history.com/#pablobp10/opencode-lazy-mcp&Date">
+    <img src="https://api.star-history.com/svg?repos=pablobp10/opencode-lazy-mcp&type=Date" alt="Star history chart" width="100%">
+  </a>
+</div>
 
 ---
 
