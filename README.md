@@ -50,7 +50,7 @@
 | 4 | Puts the buttons back in the usual place. | `ctx.tool.transform` registers healthy servers' tools with `options.namespace = <server>`, i.e. `tools.<server>.<tool>`. |
 | 5 | When you press a button, checks permissions and runs it. | `ctx.permission.assert` with action `<server>_<tool>`; then direct `tools/call`. If the client died, it is discarded and retried once. |
 | 6 | If the server announces changes, schemas are refreshed. | `notifications/tools/list_changed` triggers `tools/list` + `ctx.tool.reload()`, without restarting OpenCode. |
-| 7 | Shows a report when requested. | `/lazy-mcp-status` command: health, calls, retries, live clients and last health check. |
+| 7 | Shows a report when requested. | `/lazy-mcp-status` command (with leading slash; only available when the plugin is loaded in the project): health, calls, retries, live clients and last health check. |
 
 > **Design note:** the health check runs on every startup, so a server that failed before can recover and vice versa. The resulting catalog is stored in `storage` (not in config), to avoid polluting your `opencode.json`. Failures are logged as `[lazy-mcp] health check failed for <name>`.
 
@@ -197,7 +197,6 @@ If you find `opencode-lazy-mcp` useful, consider supporting its development. Eve
 |---|---|---|
 | **GitHub Sponsors** | Developers & companies on GitHub | [Sponsor](https://github.com/sponsors/pablobp10) |
 | **Ko-fi** | Quick one-time or monthly donations | [Support](https://ko-fi.com/pablobp10) |
-| **Open Collective** | Organizations needing transparency/invoices | [Support](https://opencollective.com/opencode-lazy-mcp) |
 
 ### Why support?
 

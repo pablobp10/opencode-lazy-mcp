@@ -50,7 +50,7 @@
 | 4 | Pone los botones en el mismo sitio de siempre. | `ctx.tool.transform` registra las herramientas de los servidores sanos con `options.namespace = <servidor>`, es decir `tools.<servidor>.<herramienta>`. |
 | 5 | Al pulsar un botón, comprueba permisos y ejecuta. | `ctx.permission.assert` con la acción `<servidor>_<herramienta>`; luego `tools/call` directo. Si el cliente murió, se descarta y se reintenta una vez. |
 | 6 | Si el servidor avisa de cambios, actualiza los esquemas. | `notifications/tools/list_changed` dispara `tools/list` + `ctx.tool.reload()`, sin reiniciar OpenCode. |
-| 7 | Muestra un informe cuando se pide. | Comando `/lazy-mcp-status`: salud, llamadas, reintentos, clientes vivos y último health. |
+| 7 | Muestra un informe cuando se pide. | Comando `/lazy-mcp-status` (con barra inicial; solo disponible si el plugin está cargado en el proyecto): salud, llamadas, reintentos, clientes vivos y último health. |
 
 > **Nota de diseño:** el health check se hace en cada arranque, así que un servidor que antes fallaba puede recuperarse y viceversa. El catálogo resultante se guarda en `storage` (no en la config), para no ensuciar tu `opencode.json`. Los fallos se registran en el log como `[lazy-mcp] health check falló para <nombre>`.
 
@@ -197,7 +197,6 @@ If you find `opencode-lazy-mcp` useful, consider supporting its development. Eve
 |---|---|---|
 | **GitHub Sponsors** | Developers & companies on GitHub | [Sponsor](https://github.com/sponsors/pablobp10) |
 | **Ko-fi** | Quick one-time or monthly donations | [Support](https://ko-fi.com/pablobp10) |
-| **Open Collective** | Organizations needing transparency/invoices | [Support](https://opencollective.com/opencode-lazy-mcp) |
 
 ### Why support?
 
