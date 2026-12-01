@@ -208,6 +208,8 @@ Support is optional and simple:
 - [GitHub Sponsors](https://github.com/sponsors/pablobp10)
 - [Ko-fi](https://ko-fi.com/pablobp10)
 
+Sponsor recognition and issue priority are automated with GitHub Actions.
+
 <!-- sponsors -->
 <!-- sponsors -->
 

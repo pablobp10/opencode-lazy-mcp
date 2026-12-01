@@ -1,0 +1,48 @@
+name: Update sponsors list
+
+on:
+  sponsorship:
+    types: [created, cancelled, tier_changed, edited]
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update .github/sponsors.json
+        env:
+          SPONSOR: ${{ github.event.sponsorship.sponsor.login }}
+          ACTION: ${{ github.event.action }}
+        run: |
+          node - <<'NODE'
+          const fs = require('fs');
+          const file = '.github/sponsors.json';
+          const list = JSON.parse(fs.readFileSync(file, 'utf8'));
+          const sponsor = process.env.SPONSOR;
+          const action = process.env.ACTION;
+          const sponsors = new Set(list);
+
+          if (action === 'cancelled') {
+            sponsors.delete(sponsor);
+          } else {
+            sponsors.add(sponsor);
+          }
+
+          fs.writeFileSync(file, JSON.stringify([...sponsors].sort(), null, 2) + '\n');
+          NODE
+
+      - name: Commit and push changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add .github/sponsors.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "chore: update sponsors list"
+            git push
+          fi

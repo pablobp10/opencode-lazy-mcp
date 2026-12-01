@@ -1,0 +1,36 @@
+name: Label sponsor issues
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Add priority label for sponsors
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AUTHOR: ${{ github.event.issue.user.login }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if node -e "
+            const fs = require('fs');
+            const sponsors = JSON.parse(fs.readFileSync('.github/sponsors.json', 'utf8'));
+            process.exit(sponsors.includes(process.env.AUTHOR) ? 0 : 1);
+          "; then
+            gh label create "sponsor-priority" \
+              --color "F9A825" \
+              --description "Issue opened by a sponsor" \
+              --repo "$REPOSITORY" 2>/dev/null || true
+            gh issue edit "$ISSUE_NUMBER" \
+              --repo "$REPOSITORY" \
+              --add-label "sponsor-priority"
+          fi
