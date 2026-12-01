@@ -2,6 +2,12 @@
 
 ![opencode-lazy-mcp](docs/banner.svg)
 
+<div align="center">
+  <a href="https://star-history.com/#pablobp10/opencode-lazy-mcp&Date">
+    <img src="https://api.star-history.com/svg?repos=pablobp10/opencode-lazy-mcp&type=Date" alt="Star history chart" width="50%">
+  </a>
+</div>
+
 <p align="center">
   <img src="https://img.shields.io/npm/v/opencode-lazy-mcp?color=3F51B5&style=flat-square&label=npm" alt="npm">
   <img src="https://img.shields.io/badge/engine-OpenCode%20V2-00BCD4?style=flat-square" alt="OpenCode V2">
@@ -212,16 +218,6 @@ Thank you to all our sponsors and backers! 🙏
 ## 🤝 Contributing
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
-
----
-
-## ⭐ Star history
-
-<div align="center">
-  <a href="https://star-history.com/#pablobp10/opencode-lazy-mcp&Date">
-    <img src="https://api.star-history.com/svg?repos=pablobp10/opencode-lazy-mcp&type=Date" alt="Star history chart" width="100%">
-  </a>
-</div>
 
 ---
 

@@ -17,7 +17,7 @@
     <path d="M80 84h16M88 76v16" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/>
   </g>
   <text x="148" y="98" fill="#FFFFFF" font-family="Roboto, Arial, sans-serif" font-size="58" font-weight="700">opencode-lazy-mcp</text>
-  <text x="150" y="140" fill="#C5CAE9" font-family="Roboto, Arial, sans-serif" font-size="25">Los servidores MCP duermen hasta que los necesitas</text>
+  <text x="150" y="140" fill="#C5CAE9" font-family="Roboto, Arial, sans-serif" font-size="25">MCP servers sleep until you need them</text>
   <g font-family="Roboto, Arial, sans-serif" font-size="19" font-weight="500">
     <rect x="150" y="174" width="190" height="42" rx="21" fill="#FFFFFF" opacity="0.16"/>
     <text x="174" y="202" fill="#FFFFFF">OpenCode V2</text>
@@ -26,5 +26,5 @@
     <rect x="580" y="174" width="86" height="42" rx="21" fill="#FFFFFF" opacity="0.16"/>
     <text x="604" y="202" fill="#FFFFFF">MIT</text>
   </g>
-  <text x="150" y="246" fill="#9FA8DA" font-family="Roboto, Arial, sans-serif" font-size="16">Hecho para Termux / Android · sin perfiles ni cambio de agente</text>
+  <text x="150" y="246" fill="#9FA8DA" font-family="Roboto, Arial, sans-serif" font-size="16">Built for Termux / Android · no profiles or agent changes</text>
 </svg>

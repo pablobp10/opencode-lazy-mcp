@@ -1,6 +1,12 @@
 > 🌐 Languages: [English](README.md) | Español
 
-![opencode-lazy-mcp](docs/banner.svg)
+![opencode-lazy-mcp](docs/banner.es.svg)
+
+<div align="center">
+  <a href="https://star-history.com/#pablobp10/opencode-lazy-mcp&Date">
+    <img src="https://api.star-history.com/svg?repos=pablobp10/opencode-lazy-mcp&type=Date" alt="Gráfico de estrellas" width="50%">
+  </a>
+</div>
 
 <p align="center">
   <img src="https://img.shields.io/npm/v/opencode-lazy-mcp?color=3F51B5&style=flat-square&label=npm" alt="npm">
@@ -212,16 +218,6 @@ Thank you to all our sponsors and backers! 🙏
 ## 🤝 Contribuir
 
 Las contribuciones son bienvenidas. Ver [CONTRIBUTING.md](CONTRIBUTING.md) y [CHANGELOG.md](CHANGELOG.md).
-
----
-
-## ⭐ Historial de estrellas
-
-<div align="center">
-  <a href="https://star-history.com/#pablobp10/opencode-lazy-mcp&Date">
-    <img src="https://api.star-history.com/svg?repos=pablobp10/opencode-lazy-mcp&type=Date" alt="Gráfico de estrellas" width="100%">
-  </a>
-</div>
 
 ---
 
