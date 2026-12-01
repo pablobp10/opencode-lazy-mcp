@@ -1,3 +1,5 @@
+> 🌐 Languages: English | [Español](README.es.md)
+
 ![opencode-lazy-mcp](docs/banner.svg)
 
 <p align="center">
@@ -6,65 +8,65 @@
   <img src="https://img.shields.io/badge/build-tests%20pass-4CAF50?style=flat-square" alt="tests">
   <img src="https://img.shields.io/badge/license-MIT-FF4081?style=flat-square" alt="MIT">
   <img src="https://img.shields.io/badge/built%20with-AI-8E44AD?style=flat-square" alt="Built with AI">
-  <img src="https://img.shields.io/badge/where-Termux%20%2F%20Android-3F51B5?style=flat-square" alt="platform">
+  <img src="https://img.shields.io/badge/where-Termux%20%2F%20Android-3F51B5&style=flat-square" alt="platform">
 </p>
 
-> **En una frase:** tus servidores MCP dejan de ocupar RAM mientras no los usas, y el agente sigue llamando a `tools.<servidor>.<herramienta>` como si nada hubiera cambiado.
+> **In one sentence:** your MCP servers stop using RAM while idle, and the agent keeps calling `tools.<server>.<tool>` as if nothing changed.
 
 ---
 
-## 💡 ¿Qué problema resuelve?
+## 💡 What problem does it solve?
 
-| 👀 En cristiano | 🔧 Técnicamente |
+| 👀 Plain English | 🔧 Technical |
 |---|---|
-| Tienes 34 MCPs configurados. Aunque no los uses, están ahí, comiendo memoria como 34 neveras encendidas. En un móvil eso se nota: menos RAM para el modelo local. | Cada MCP `type: local` es un **proceso hijo persistente** que OpenCode arranca en el `setup` y mantiene vivo por stdio durante toda la sesión. 34 entradas → 18–32 procesos reales (dispatcher → `npx` → servidor → bridge Python), con 0,6–4,4 GiB de RSS. |
-| Con este plugin, las neveras están apagadas. Cuando pides algo de una, se enciende sola, se usa y se apaga al rato. | El plugin pone `disabled: true` en la config de cada MCP vía `ctx.mcp.transform`, y registra las herramientas él mismo bajo el **mismo namespace**, ejecutándolas con un cliente MCP propio por stdio. |
+| You have 34 MCPs configured. Even when unused, they stay there, consuming memory like 34 fridges running. On a phone this is noticeable: less RAM for the local model. | Each `type: local` MCP is a **persistent child process** that OpenCode starts during setup and keeps alive over stdio for the whole session. 34 entries → 18–32 real processes (dispatcher → `npx` → server → Python bridge), with 0.6–4.4 GiB RSS. |
+| With this plugin, the fridges are off. When you need one, it turns on by itself, gets used, and shuts down after a while. | The plugin sets `disabled: true` in each MCP config via `ctx.mcp.transform`, and registers the tools itself under the **same namespace**, executing them with its own stdio MCP client. |
 
-**Resultado:** no cambias de perfil, no cambias de agente, no cambias de herramientas. Solo hay menos procesos vivos.
+**Result:** no profile changes, no agent changes, no tool changes. Just fewer live processes.
 
 ---
 
-## 🧠 Cómo funciona
+## 🧠 How it works
 
 ```text
-   OpenCode              Plugin                     Servidor MCP real
-   (agente)          (lazy-mcp)                    (proceso hijo)
+   OpenCode              Plugin                     Real MCP server
+   (agent)             (lazy-mcp)                  (child process)
       │                   │                               │
-      │ tools.github.*    │                               │  ⏰ dormido
+      │ tools.github.*    │                               │  ⏰ asleep
       ├──────────────────►│                               │
       │                   │  spawn + initialize           │
-      │                   ├──────────────────────────────►│  ⚡ despierta
+      │                   ├──────────────────────────────►│  ⚡ wakes up
       │                   │  tools/call (JSON-RPC)        │
       │                   │◄──────────────────────────────┤
-      │  resultado real   │                               │
-      │◄──────────────────┤  idleTimeoutMs → SIGTERM      │  💤 se duerme
+      │  real result      │                               │
+      │◄──────────────────┤  idleTimeoutMs → SIGTERM      │  💤 goes back to sleep
 ```
 
-| Paso | 👀 En cristiano | 🔧 Técnicamente |
+| Step | 👀 Plain English | 🔧 Technical |
 |---|---|---|
-| 1 | Espera a que OpenCode haya registrado los MCP. | El plugin se carga antes de que existan; sondea `editor.list()` dentro de `ctx.mcp.transform` hasta que aparecen las configuraciones (máx. 60 s). |
-| 2 | Enciende cada nevera, comprueba que funciona y la cierra. | **Health check** en paralelo (16 por defecto): `initialize` + `tools/list` por stdio (**local**) o Streamable HTTP (**remote** sin OAuth). Solo los que responden se marcan como sanos. |
-| 3 | Deja encendidas las neveras que fallaron y apaga solo las que funcionan. | Los servidores sin health check correcto **no se añaden a `disabled`**: siguen bajo gestión normal de OpenCode. |
-| 4 | Pone los botones en el mismo sitio de siempre. | `ctx.tool.transform` registra las herramientas de los servidores sanos con `options.namespace = <servidor>`, es decir `tools.<servidor>.<herramienta>`. |
-| 5 | Al pulsar un botón, comprueba permisos y ejecuta. | `ctx.permission.assert` con la acción `<servidor>_<herramienta>`; luego `tools/call` directo. Si el cliente murió, se descarta y se reintenta una vez. |
-| 6 | Si el servidor avisa de cambios, actualiza los esquemas. | `notifications/tools/list_changed` dispara `tools/list` + `ctx.tool.reload()`, sin reiniciar OpenCode. |
-| 7 | Muestra un informe cuando se pide. | Comando `/lazy-mcp-status`: salud, llamadas, reintentos, clientes vivos y último health. |
+| 1 | Waits for OpenCode to register the MCPs. | The plugin loads before they exist; it polls `editor.list()` inside `ctx.mcp.transform` until configs appear (max. 60 s). |
+| 2 | Turns on each fridge, checks it works, then closes it. | **Parallel health check** (16 by default): `initialize` + `tools/list` over stdio (**local**) or Streamable HTTP (**remote** without OAuth). Only responsive servers are marked healthy. |
+| 3 | Keeps failed fridges on and disables only healthy ones. | Servers without a successful health check are **not added to `disabled`**: OpenCode keeps managing them normally. |
+| 4 | Puts the buttons back in the usual place. | `ctx.tool.transform` registers healthy servers' tools with `options.namespace = <server>`, i.e. `tools.<server>.<tool>`. |
+| 5 | When you press a button, checks permissions and runs it. | `ctx.permission.assert` with action `<server>_<tool>`; then direct `tools/call`. If the client died, it is discarded and retried once. |
+| 6 | If the server announces changes, schemas are refreshed. | `notifications/tools/list_changed` triggers `tools/list` + `ctx.tool.reload()`, without restarting OpenCode. |
+| 7 | Shows a report when requested. | `/lazy-mcp-status` command: health, calls, retries, live clients and last health check. |
 
-> **Nota de diseño:** el health check se hace en cada arranque, así que un servidor que antes fallaba puede recuperarse y viceversa. El catálogo resultante se guarda en `storage` (no en la config), para no ensuciar tu `opencode.json`. Los fallos se registran en el log como `[lazy-mcp] health check falló para <nombre>`.
+> **Design note:** the health check runs on every startup, so a server that failed before can recover and vice versa. The resulting catalog is stored in `storage` (not in config), to avoid polluting your `opencode.json`. Failures are logged as `[lazy-mcp] health check failed for <name>`.
 
 ---
 
-## 🧩 Instalación
+## 🧩 Installation
 
-### 1. Paquete npm
+### 1. npm package
 
 ```sh
 npm install -g opencode-lazy-mcp
 ```
 
-### 2. Activar en OpenCode
+### 2. Enable in OpenCode
 
-Añade el plugin a la **config del proyecto donde trabajes**:
+Add the plugin to the **config of the project you work in**:
 
 ```jsonc
 {
@@ -72,21 +74,21 @@ Añade el plugin a la **config del proyecto donde trabajes**:
 }
 ```
 
-O, si estás desarrollando desde el repo:
+Or, if developing from the repo:
 
 ```jsonc
 {
-  "plugins": ["/ruta/a/opencode-lazy-mcp"]
+  "plugins": ["/path/to/opencode-lazy-mcp"]
 }
 ```
 
-> **Importante:** la configuración de plugins es **por proyecto**. Si trabajas en otro directorio, el plugin no se carga allí. Si lo quieres en todos lados, añade la entrada a `~/.config/opencode/opencode.json`.
+> **Important:** plugin config is **per project**. If you work in another directory, the plugin is not loaded there. If you want it everywhere, add the entry to `~/.config/opencode/opencode.json`.
 
-También puedes usar el CLI: `opencode plugin add opencode-lazy-mcp`.
+You can also use the CLI: `opencode plugin add opencode-lazy-mcp`.
 
 ---
 
-## ⚙️ Configuración
+## ⚙️ Configuration
 
 ```jsonc
 {
@@ -102,66 +104,66 @@ También puedes usar el CLI: `opencode plugin add opencode-lazy-mcp`.
 }
 ```
 
-| Opción | 👀 En cristiano | 🔧 Técnicamente | Defecto |
+| Option | 👀 Plain English | 🔧 Technical | Default |
 |---|---|---|---|
-| `servers` | Qué neveras quieres que gestione. Si no lo dices, todas las que sean locales. | Filtra los nombres devueltos por `ctx.mcp.list()`; solo acepta `type: local` con `command` array. | todos los MCP locales |
-| `idleTimeoutMs` | Cuánto tarda en apagarse un MCP después de usarlo. | Temporizador `unref()` por servidor; al vencer, `client.close()` (SIGTERM). | `300000` (5 min) |
-| `healthConcurrency` | Cuántos MCPs se comprueban a la vez al arrancar. | Pool de workers con límite (1–32) sobre la cola de servidores; `Promise.all` de los workers. | `16` |
-| `verify` | Verificar siempre o fiarse de una comprobación reciente. | `"always"` prueba cada MCP en cada arranque; `"cached"` reutiliza `health` si no ha caducado. | `"cached"` |
-| `healthTtlMs` | Cuánto dura la caché de salud con `verify: "cached"`. | Compara timestamp y hash de la configuración; si cambia, vuelve a verificar. | `86400000` (24 h) |
-| `enforcePermissions` | Respetar las reglas `deny` de OpenCode para MCPs. | `ctx.permission.assert` antes de ejecutar cada herramienta proxy. | `true` |
-| `sharedBroker` | Reutilizar un solo proceso MCP entre ubicaciones/sesiones. | Cliente broker sobre socket Unix; el daemon gestiona procesos e idle timeout. | `true` |
-| `maxConcurrentCalls` | Cuántas llamadas simultáneas por MCP. | Semáforo con cola FIFO; evita saturar servidores lentos. | `4` |
-| `maxQueuedCalls` | Cuántas llamadas pueden esperar en cola por MCP. | Si se llena, la llamada falla rápido con `MCP ocupado`. | `16` |
+| `servers` | Which fridges you want managed. If omitted, all local ones. | Filters names returned by `ctx.mcp.list()`; only accepts `type: local` with a `command` array. | all local MCPs |
+| `idleTimeoutMs` | How long after use before an MCP shuts down. | `unref()` timer per server; when it expires, `client.close()` (SIGTERM). | `300000` (5 min) |
+| `healthConcurrency` | How many MCPs are checked at startup at once. | Worker pool with limit (1–32) over the server queue; workers use `Promise.all`. | `16` |
+| `verify` | Always verify or trust a recent check. | `"always"` tests each MCP on every startup; `"cached"` reuses `health` while not expired. | `"cached"` |
+| `healthTtlMs` | How long health cache lasts with `verify: "cached"`. | Compares timestamp and config hash; if changed, verifies again. | `86400000` (24 h) |
+| `enforcePermissions` | Respect OpenCode `deny` rules for MCPs. | `ctx.permission.assert` before executing each proxy tool. | `true` |
+| `sharedBroker` | Reuse one MCP process across locations/sessions. | Broker client over Unix socket; daemon manages processes and idle timeout. | `true` |
+| `maxConcurrentCalls` | How many simultaneous calls per MCP. | FIFO semaphore with queue; prevents overloading slow servers. | `4` |
+| `maxQueuedCalls` | How many calls may wait in queue per MCP. | If full, the call fails fast with `MCP busy`. | `16` |
 
 ---
 
-## ✅ Pruebas
+## ✅ Tests
 
-| Prueba | 👀 En cristiano | 🔧 Comando / resultado |
+| Test | 👀 Plain English | 🔧 Command / result |
 |---|---|---|
-| Sintaxis | Que el código no tenga errores de escritura. | `node --experimental-strip-types --check src/*.ts` → OK |
-| Cliente stdio | Que sepa hablar por JSON-RPC y detectar cambios. | `initialize`/`tools/list`/`tools/call` + `notifications/tools/list_changed` → OK |
-| Cliente HTTP | Que funcione con MCP remotos. | Servidor HTTP falso con `mcp-session-id` y SSE → `HTTP:hola` |
-| Robustez | Que un proceso muerto no cuelgue 60 s. | `exit` marca `failure` y la llamada falla al instante → OK |
-| Plugin completo | Permisos, comando de estado, sano/fallido y resultado real. | `npm test` → 28 aserciones OK |
-| Broker compartido | Un daemon gestiona MCPs entre ubicaciones. | `broker.test.mjs` → `BROKER OK` |
-| Carga en OpenCode | Que el host lo reconozca como plugin. | `opencode plugin list` → `opencode-lazy-mcp  0.1.7  opencode-lazy-mcp` |
+| Syntax | That the code has no writing errors. | `node --experimental-strip-types --check src/*.ts` → OK |
+| stdio client | That it can speak JSON-RPC and detect changes. | `initialize`/`tools/list`/`tools/call` + `notifications/tools/list_changed` → OK |
+| HTTP client | That it works with remote MCPs. | Fake HTTP server with `mcp-session-id` and SSE → `HTTP:hola` |
+| Robustness | That a dead process does not hang for 60 s. | `exit` marks `failure` and the call fails instantly → OK |
+| Full plugin | Permissions, status command, healthy/failed and real result. | `npm test` → 28 assertions OK |
+| Shared broker | One daemon manages MCPs across locations. | `broker.test.mjs` → `BROKER OK` |
+| Load in OpenCode | That the host recognizes it as a plugin. | `opencode plugin list` → `opencode-lazy-mcp  0.1.7  opencode-lazy-mcp` |
 
-El test usa un `ctx` simulado (`mcp`, `tool`, `storage`) y un servidor MCP stdio real, así que no depende de que haya red ni de modelos cargados.
+The test uses a simulated `ctx` (`mcp`, `tool`, `storage`) and a real stdio MCP server, so it does not depend on network or loaded models.
 
 ---
 
-## ⚠️ Limitaciones (honestidad antes que magia)
+## ⚠️ Limitations (honesty before magic)
 
-| 👀 En cristiano | 🔧 Técnicamente |
+| 👀 Plain English | 🔧 Technical |
 |---|---|
-| Los MCP remotos con OAuth quedan fuera. | Se gestionan `local` (stdio) y `remote` (Streamable HTTP sin OAuth, como `gh_grep`). Un remoto con OAuth se deja bajo gestión de OpenCode porque el plugin no hace el flujo de autorización. |
-| El arranque tarda unos segundos la primera vez. | Health check paralelo (16 por defecto). Con `verify: "cached"` (default) se reutiliza la caché mientras no caduque. |
-| Un servidor con `npx` deja procesos huérfanos. | El cliente stdio lanza el proceso en su propio grupo y mata el grupo entero (`SIGTERM`, luego `SIGKILL`). |
-| Un servidor muy antiguo podría no entenderse. | El handshake negocia `protocolVersion: 2025-11-25`. |
-| En Android el watcher de directorios no está soportado. | OpenCode vigila los archivos `src/*.ts` con backend `node`; el directorio da `watcher backend not supported`, pero la carga del plugin funciona (verificado en el log). |
+| Remote MCPs with OAuth are out of scope. | `local` (stdio) and `remote` (Streamable HTTP without OAuth, like `gh_grep`) are managed. A remote with OAuth is left to OpenCode because the plugin does not perform the authorization flow. |
+| Startup takes a few seconds the first time. | Parallel health check (16 by default). With `verify: "cached"` (default), cache is reused while not expired. |
+| An `npx` server leaves orphan processes. | The stdio client launches the process in its own group and kills the whole group (`SIGTERM`, then `SIGKILL`). |
+| A very old server might not be understood. | Handshake negotiates `protocolVersion: 2025-11-25`. |
+| On Android, directory watching is not supported. | OpenCode watches `src/*.ts` with the `node` backend; directories report `watcher backend not supported`, but plugin loading works (verified in the log). |
 
 ---
 
-## 📁 Estructura
+## 📁 Structure
 
 ```text
 opencode-lazy-mcp/
-├── docs/banner.svg       # cabecera visual (estilo Material)
+├── docs/banner.svg       # visual header (Material style)
 ├── src/
-│   ├── index.ts          # plugin: config, health, permisos, comando, métricas
-│   ├── mcp-client.ts     # cliente MCP stdio + tipos comunes (grupo de procesos)
-│   ├── http-client.ts    # cliente MCP Streamable HTTP (JSON / SSE)
-│   ├── broker.ts         # daemon compartido que gestiona procesos MCP
-│   └── broker-client.ts  # cliente del broker sobre socket Unix
+│   ├── index.ts          # plugin: config, health, permissions, command, metrics
+│   ├── mcp-client.ts     # stdio MCP client + common types (process groups)
+│   ├── http-client.ts    # Streamable HTTP MCP client (JSON / SSE)
+│   ├── broker.ts         # shared daemon managing MCP processes
+│   └── broker-client.ts  # broker client over Unix socket
 ├── test/
-│   ├── plugin.test.mjs   # plugin completo con ctx simulado
-│   ├── http-client.test.mjs # servidor HTTP falso (sesión + event-stream)
-│   ├── broker.test.mjs   # broker compartido contra un MCP real
-│   ├── mock-mcp.cjs      # servidor stdio de prueba
-│   └── mock-exit.cjs     # servidor que muere tras initialize
-├── .github/workflows/ci.yml # build + tests en cada push/PR
+│   ├── plugin.test.mjs   # full plugin with simulated ctx
+│   ├── http-client.test.mjs # fake HTTP server (session + event stream)
+│   ├── broker.test.mjs   # shared broker against a real MCP
+│   ├── mock-mcp.cjs      # test stdio server
+│   └── mock-exit.cjs     # server that dies after initialize
+├── .github/workflows/ci.yml # build + tests on every push/PR
 ├── package.json
 ├── tsconfig.json
 └── README.md
@@ -169,19 +171,19 @@ opencode-lazy-mcp/
 
 ---
 
-## 🚀 Publicación
+## 🚀 Publication
 
 - **GitHub:** `github.com/pablobp10/opencode-lazy-mcp`
 - **npm:** `opencode-lazy-mcp`
 
-El paquete publica `src/` tal cual (TypeScript). OpenCode lo carga directamente desde el export `.`, igual que los plugins locales.
+The package publishes `src/` as-is (TypeScript). OpenCode loads it directly from the `.` export, like local plugins.
 
 ---
 
-## 🤖 Hecho con IA
+## 🤖 Built with AI
 
 > [!NOTE]
-> Este repositorio se ha desarrollado con asistencia de IA y revisión humana. El código, tests y documentación se validan con `npm test` antes de publicar.
+> This repository was developed with AI assistance and human review. Code, tests and documentation are validated with `npm test` before publishing.
 
 ---
 
@@ -205,13 +207,13 @@ Thank you to all our sponsors and backers! 🙏
 
 ---
 
-## 📄 Licencia
+## 📄 License
 
-MIT — puedes usarlo, modificarlo y publicarlo; solo mantén el aviso de copyright.
+MIT — you can use, modify and publish it; just keep the copyright notice.
 
 <div align="center">
 
-**opencode-lazy-mcp** — Hecho con IA y ❤️
+**opencode-lazy-mcp** — Built with AI and ❤️
 
 [![Stars](https://img.shields.io/github/stars/pablobp10/opencode-lazy-mcp?style=social)](https://github.com/pablobp10/opencode-lazy-mcp/stargazers)
 [![Forks](https://img.shields.io/github/forks/pablobp10/opencode-lazy-mcp?style=social)](https://github.com/pablobp10/opencode-lazy-mcp/network/members)
