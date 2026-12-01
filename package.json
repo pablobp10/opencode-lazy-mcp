@@ -1,10 +1,15 @@
 {
   "name": "opencode-lazy-mcp",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "OpenCode plugin that keeps MCP servers disconnected until a tool from them is requested",
   "type": "module",
   "license": "MIT",
-  "keywords": ["opencode", "opencode-plugin", "mcp", "lazy-loading"],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "mcp",
+    "lazy-loading"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/pablobp10/opencode-lazy-mcp.git"
@@ -12,13 +17,31 @@
   "homepage": "https://github.com/pablobp10/opencode-lazy-mcp#readme",
   "bugs": "https://github.com/pablobp10/opencode-lazy-mcp/issues",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
   },
   "scripts": {
-    "test": "node --experimental-strip-types test/plugin.test.mjs && node --experimental-strip-types test/http-client.test.mjs"
+    "build": "tsc -p tsconfig.json",
+    "test": "node --experimental-strip-types test/plugin.test.mjs && node --experimental-strip-types test/http-client.test.mjs && node --experimental-strip-types test/broker.test.mjs",
+    "prepublishOnly": "npm run build"
   },
-  "files": ["src", "docs", "README.md", "LICENSE"],
+  "files": [
+    "dist",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
   "dependencies": {
     "@opencode/plugin": "latest"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "opencode-lazy-mcp-broker": "dist/broker.js"
   }
 }

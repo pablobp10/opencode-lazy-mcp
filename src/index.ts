@@ -6,15 +6,13 @@ import {
   type McpServerConfig,
 } from "./mcp-client.ts"
 import { HttpMcpClient } from "./http-client.ts"
+import { BrokerMcpClient } from "./broker-client.ts"
 
 /**
  * Mantiene los MCP locales/remotos desconectados de OpenCode y registra sus
  * herramientas bajo el MISMO namespace (`tools.<servidor>.<herramienta>`).
- * Ejecuta las llamadas directamente contra el servidor (stdio o HTTP), sin
- * pedir un reintento al modelo.
- *
- * El plugin se carga ANTES de que OpenCode registre los MCP, así que la
- * inicialización se reintenta hasta que `editor.list()` los expone.
+ * Ejecuta las llamadas directamente contra el servidor (stdio, HTTP o broker
+ * compartido), sin pedir un reintento al modelo.
  */
 
 type LazyMcpOptions = {
@@ -30,6 +28,8 @@ type LazyMcpOptions = {
   healthTtlMs?: number
   /** Llamar a ctx.permission.assert antes de ejecutar. Defecto true. */
   enforcePermissions?: boolean
+  /** Usar un broker compartido entre ubicaciones/sesiones. Defecto true. */
+  sharedBroker?: boolean
 }
 
 type CachedTool = {
@@ -48,7 +48,12 @@ type Catalog = Record<string, CachedServer>
 type HealthEntry = { ok: boolean; hash: string }
 type HealthStore = { at: number; results: Record<string, HealthEntry> }
 
-const makeClient = (config: McpServerConfig): McpClient => {
+const makeClient = (
+  server: string,
+  config: McpServerConfig,
+  sharedBroker: boolean,
+): McpClient => {
+  if (sharedBroker) return new BrokerMcpClient(server, config)
   return config.type === "remote"
     ? new HttpMcpClient(config)
     : new StdioMcpClient(config)
@@ -70,6 +75,7 @@ export default Plugin.define({
     const healthTtlMs = Math.max(1000, Number(opts.healthTtlMs ?? 86_400_000))
     const verify = opts.verify === "cached" ? "cached" : "always"
     const enforcePermissions = opts.enforcePermissions !== false
+    const sharedBroker = opts.sharedBroker !== false
 
     const clients = new Map<string, McpClient>()
     const timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -84,6 +90,10 @@ export default Plugin.define({
       failed: [] as string[],
       lastHealth: 0,
     }
+
+    const storedCatalog = (await ctx.storage.get("catalog")) as Catalog | undefined
+    const catalog: Catalog = storedCatalog ?? {}
+    let healthStore = (await ctx.storage.get("health")) as HealthStore | undefined
 
     const stateRegistration = await anyCtx.mcp.transform((editor: any) => {
       for (const [name, config] of editor.list()) {
@@ -104,34 +114,23 @@ export default Plugin.define({
     let toolRegistration: any = null
     let commandRegistration: any = null
     let pollTimer: ReturnType<typeof setInterval> | null = null
+    let syncTimer: ReturnType<typeof setInterval> | null = null
+    let syncInProgress = false
 
-    const initialize = async (): Promise<void> => {
-      if (initialized) return
-      await anyCtx.mcp.reload()
-      if (configs.size === 0) return
-      initialized = true
-
-      const managed = opts.servers?.length
-        ? opts.servers.filter((name) => configs.has(name))
-        : [...configs.keys()]
-
-      const stored = await ctx.storage.get("catalog")
-      const catalog: Catalog = (stored as Catalog) ?? {}
-      const healthStore = (await ctx.storage.get("health")) as HealthStore | undefined
-      const cacheFresh =
-        verify === "cached" &&
-        healthStore != null &&
-        Date.now() - healthStore.at < healthTtlMs
+    const runHealthCheck = async (names: string[]) => {
       const healthy = new Set<string>()
       const healthResults: Record<string, HealthEntry> = {}
-
-      const queue = [...managed]
+      const queue = [...names]
       let cursor = 0
       const worker = async () => {
         while (cursor < queue.length) {
           const name = queue[cursor++]
           const config = configs.get(name)!
           const cachedHealth = healthStore?.results?.[name]
+          const cacheFresh =
+            verify === "cached" &&
+            healthStore != null &&
+            Date.now() - healthStore.at < healthTtlMs
           if (
             cacheFresh &&
             cachedHealth?.ok &&
@@ -142,7 +141,7 @@ export default Plugin.define({
             healthResults[name] = cachedHealth
             continue
           }
-          const probe = makeClient(config)
+          const probe = makeClient(name, config, sharedBroker)
           try {
             await probe.initialize()
             const tools = await probe.listTools()
@@ -171,12 +170,27 @@ export default Plugin.define({
       await Promise.all(
         Array.from({ length: Math.min(healthConcurrency, queue.length) }, () => worker()),
       )
+      return { healthy, healthResults }
+    }
+
+    const initialize = async (): Promise<void> => {
+      if (initialized) return
+      await anyCtx.mcp.reload()
+      if (configs.size === 0) return
+      initialized = true
+
+      const managed = opts.servers?.length
+        ? opts.servers.filter((name) => configs.has(name))
+        : [...configs.keys()]
+
+      const { healthy, healthResults } = await runHealthCheck(managed)
 
       stats.healthy = [...healthy]
       stats.failed = managed.filter((name) => !healthy.has(name))
       stats.lastHealth = Date.now()
-      await ctx.storage.set("catalog", catalog)
-      await ctx.storage.set("health", { at: stats.lastHealth, results: healthResults } satisfies HealthStore)
+      await ctx.storage.set("catalog", catalog as any)
+      healthStore = { at: stats.lastHealth, results: { ...(healthStore?.results ?? {}), ...healthResults } }
+      await ctx.storage.set("health", healthStore as any)
 
       for (const name of healthy) disabled[name] = true
       await anyCtx.mcp.reload()
@@ -189,7 +203,7 @@ export default Plugin.define({
           description: tool.description,
           inputSchema: tool.inputSchema,
         }))
-        await ctx.storage.set("catalog", catalog)
+        await ctx.storage.set("catalog", catalog as any)
         await anyCtx.tool.reload()
       }
 
@@ -198,7 +212,7 @@ export default Plugin.define({
         if (!client || !client.alive) {
           if (client) client.close()
           clients.delete(server)
-          client = makeClient(catalog[server].config)
+          client = makeClient(server, catalog[server].config, sharedBroker)
           await client.initialize()
           clients.set(server, client)
           stats.spawns[server] = (stats.spawns[server] ?? 0) + 1
@@ -243,6 +257,11 @@ export default Plugin.define({
                     action: `${server}_${tool.name}`,
                     resources: [`${server}:${tool.name}`],
                     save: [],
+                    metadata: {
+                      server,
+                      tool: tool.name,
+                      arguments: input,
+                    },
                   })
                 }
                 const onAbort = () => {
@@ -296,6 +315,69 @@ export default Plugin.define({
           },
         })
       })
+
+      const syncConfigs = async () => {
+        if (syncInProgress || !initialized) return
+        syncInProgress = true
+        try {
+          let changed = false
+          const toVerify: string[] = []
+          await anyCtx.mcp.transform((editor: any) => {
+            for (const [name, config] of editor.list()) {
+              if (typeof name !== "string" || !config || !canVerify(config)) continue
+              const existing = configs.get(name)
+              if (!existing) {
+                configs.set(name, config as McpServerConfig)
+                toVerify.push(name)
+                changed = true
+              } else if (hash(existing) !== hash(config as McpServerConfig)) {
+                configs.set(name, config as McpServerConfig)
+                toVerify.push(name)
+                changed = true
+              }
+            }
+            for (const name of [...configs.keys()]) {
+              if (!editor.get(name)) {
+                configs.delete(name)
+                delete catalog[name]
+                changed = true
+              }
+            }
+            for (const [name, value] of Object.entries(disabled)) {
+              if (editor.get(name)) {
+                editor.update(name, (server: any) => {
+                  server.disabled = value
+                })
+              }
+            }
+          })
+          if (!changed) return
+          if (toVerify.length > 0) {
+            const { healthy, healthResults } = await runHealthCheck(toVerify)
+            for (const name of healthy) disabled[name] = true
+            healthStore = {
+              at: Date.now(),
+              results: { ...(healthStore?.results ?? {}), ...healthResults },
+            }
+            await ctx.storage.set("health", healthStore as any)
+            stats.healthy = [...new Set([...stats.healthy, ...healthy])]
+            stats.failed = [...new Set([...stats.failed, ...toVerify.filter((name) => !healthy.has(name))])]
+            stats.lastHealth = Date.now()
+          }
+          await ctx.storage.set("catalog", catalog as any)
+          await anyCtx.mcp.reload()
+          await anyCtx.tool.reload()
+        } catch (error) {
+          console.error("[lazy-mcp] error sincronizando configuración", error)
+        } finally {
+          syncInProgress = false
+        }
+      }
+
+      syncTimer = setInterval(() => {
+        void syncConfigs()
+      }, 5000)
+      syncTimer.unref?.()
     }
 
     await initialize()
@@ -317,6 +399,7 @@ export default Plugin.define({
 
     return async () => {
       if (pollTimer) clearInterval(pollTimer)
+      if (syncTimer) clearInterval(syncTimer)
       for (const timer of timers.values()) clearTimeout(timer)
       timers.clear()
       for (const client of clients.values()) client.close()

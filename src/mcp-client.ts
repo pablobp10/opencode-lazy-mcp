@@ -69,6 +69,7 @@ export class StdioMcpClient {
       cwd: config.cwd,
       env: environment,
       stdio: ["pipe", "pipe", "pipe"],
+      detached: true,
     })
     this.proc.stdout?.setEncoding("utf8")
     this.proc.stdout?.on("data", (chunk: string) => {
@@ -156,10 +157,35 @@ export class StdioMcpClient {
   close(): void {
     if (this.closed) return
     this.closed = true
-    try {
-      this.proc.kill("SIGTERM")
-    } catch {
-      /* ya murió */
+    const pid = this.proc.pid
+    if (pid && pid > 1) {
+      try {
+        process.kill(-pid, "SIGTERM")
+      } catch {
+        try {
+          this.proc.kill("SIGTERM")
+        } catch {
+          /* ya murió */
+        }
+      }
+      const killer = setTimeout(() => {
+        try {
+          process.kill(-pid, "SIGKILL")
+        } catch {
+          try {
+            this.proc.kill("SIGKILL")
+          } catch {
+            /* ya murió */
+          }
+        }
+      }, 5000)
+      killer.unref?.()
+    } else {
+      try {
+        this.proc.kill("SIGTERM")
+      } catch {
+        /* ya murió */
+      }
     }
   }
 }
