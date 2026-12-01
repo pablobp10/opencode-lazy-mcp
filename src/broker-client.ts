@@ -148,10 +148,14 @@ export class BrokerMcpClient implements McpClient {
 
   private readonly server: string
   private readonly config: McpServerConfig
+  private readonly maxConcurrent: number
+  private readonly maxQueued: number
 
-  constructor(server: string, config: McpServerConfig) {
+  constructor(server: string, config: McpServerConfig, maxConcurrent = 4, maxQueued = 16) {
     this.server = server
     this.config = config
+    this.maxConcurrent = maxConcurrent
+    this.maxQueued = maxQueued
   }
 
   get alive(): boolean {
@@ -230,6 +234,8 @@ export class BrokerMcpClient implements McpClient {
         op,
         params,
         idleMs: 300000,
+        maxConcurrent: this.maxConcurrent,
+        maxQueued: this.maxQueued,
       }) + "\n",
     )
     return new Promise((resolve, reject) => {

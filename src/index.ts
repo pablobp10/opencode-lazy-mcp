@@ -7,6 +7,7 @@ import {
 } from "./mcp-client.ts"
 import { HttpMcpClient } from "./http-client.ts"
 import { BrokerMcpClient } from "./broker-client.ts"
+import { LimitedMcpClient } from "./concurrency.ts"
 
 /**
  * Mantiene los MCP locales/remotos desconectados de OpenCode y registra sus
@@ -30,6 +31,10 @@ type LazyMcpOptions = {
   enforcePermissions?: boolean
   /** Usar un broker compartido entre ubicaciones/sesiones. Defecto true. */
   sharedBroker?: boolean
+  /** Cuántas llamadas simultáneas por MCP. Defecto 4. */
+  maxConcurrentCalls?: number
+  /** Cuántas llamadas pueden esperar en cola por MCP. Defecto 16. */
+  maxQueuedCalls?: number
 }
 
 type CachedTool = {
@@ -52,11 +57,17 @@ const makeClient = (
   server: string,
   config: McpServerConfig,
   sharedBroker: boolean,
+  maxConcurrentCalls: number,
+  maxQueuedCalls: number,
 ): McpClient => {
-  if (sharedBroker) return new BrokerMcpClient(server, config)
-  return config.type === "remote"
-    ? new HttpMcpClient(config)
-    : new StdioMcpClient(config)
+  if (sharedBroker) {
+    return new BrokerMcpClient(server, config, maxConcurrentCalls, maxQueuedCalls)
+  }
+  const direct =
+    config.type === "remote"
+      ? new HttpMcpClient(config)
+      : new StdioMcpClient(config)
+  return new LimitedMcpClient(direct, maxConcurrentCalls, maxQueuedCalls)
 }
 
 const hash = (config: McpServerConfig): string => JSON.stringify(config)
@@ -76,6 +87,8 @@ export default Plugin.define({
     const verify = opts.verify === "cached" ? "cached" : "always"
     const enforcePermissions = opts.enforcePermissions !== false
     const sharedBroker = opts.sharedBroker !== false
+    const maxConcurrentCalls = Math.max(1, Math.floor(Number(opts.maxConcurrentCalls ?? 4)))
+    const maxQueuedCalls = Math.max(0, Math.floor(Number(opts.maxQueuedCalls ?? 16)))
 
     const clients = new Map<string, McpClient>()
     const timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -141,7 +154,7 @@ export default Plugin.define({
             healthResults[name] = cachedHealth
             continue
           }
-          const probe = makeClient(name, config, sharedBroker)
+          const probe = makeClient(name, config, sharedBroker, maxConcurrentCalls, maxQueuedCalls)
           try {
             await probe.initialize()
             const tools = await probe.listTools()
@@ -212,7 +225,7 @@ export default Plugin.define({
         if (!client || !client.alive) {
           if (client) client.close()
           clients.delete(server)
-          client = makeClient(server, catalog[server].config, sharedBroker)
+          client = makeClient(server, catalog[server].config, sharedBroker, maxConcurrentCalls, maxQueuedCalls)
           await client.initialize()
           clients.set(server, client)
           stats.spawns[server] = (stats.spawns[server] ?? 0) + 1

@@ -120,6 +120,8 @@ También puedes usar el CLI: `opencode plugin add opencode-lazy-mcp`.
 | `healthTtlMs` | Cuánto dura la caché de salud con `verify: "cached"`. | Compara timestamp y hash de la configuración; si cambia, vuelve a verificar. | `86400000` (24 h) |
 | `enforcePermissions` | Respetar las reglas `deny` de OpenCode para MCPs. | `ctx.permission.assert` antes de ejecutar cada herramienta proxy. | `true` |
 | `sharedBroker` | Reutilizar un solo proceso MCP entre ubicaciones/sesiones. | Cliente broker sobre socket Unix; el daemon gestiona procesos e idle timeout. | `true` |
+| `maxConcurrentCalls` | Cuántas llamadas simultáneas por MCP. | Semáforo con cola FIFO; evita saturar servidores lentos. | `4` |
+| `maxQueuedCalls` | Cuántas llamadas pueden esperar en cola por MCP. | Si se llena, la llamada falla rápido con `MCP ocupado`. | `16` |
 
 ---
 
@@ -131,7 +133,7 @@ También puedes usar el CLI: `opencode plugin add opencode-lazy-mcp`.
 | Cliente stdio | Que sepa hablar por JSON-RPC y detectar cambios. | `initialize`/`tools/list`/`tools/call` + `notifications/tools/list_changed` → OK |
 | Cliente HTTP | Que funcione con MCP remotos. | Servidor HTTP falso con `mcp-session-id` y SSE → `HTTP:hola` |
 | Robustez | Que un proceso muerto no cuelgue 60 s. | `exit` marca `failure` y la llamada falla al instante → OK |
-| Plugin completo | Permisos, comando de estado, sano/fallido y resultado real. | `npm test` → 25 aserciones OK |
+| Plugin completo | Permisos, comando de estado, sano/fallido y resultado real. | `npm test` → 28 aserciones OK |
 | Broker compartido | Un daemon gestiona MCPs entre ubicaciones. | `broker.test.mjs` → `BROKER OK` |
 | Carga en OpenCode | Que el host lo reconozca como plugin. | `opencode plugin list` → `opencode-lazy-mcp  0.1.7  opencode-lazy-mcp` |
 

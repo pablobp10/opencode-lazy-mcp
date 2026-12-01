@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { StdioMcpClient } from "./mcp-client.ts"
 import { HttpMcpClient } from "./http-client.ts"
+import { Semaphore } from "./concurrency.ts"
 import type { McpClient, McpServerConfig } from "./mcp-client.ts"
 
 export const brokerSocketPath = (): string => {
@@ -22,6 +23,9 @@ type ProcessEntry = {
   server: string
   config: McpServerConfig
   client: McpClient
+  semaphore: Semaphore
+  maxConcurrent: number
+  maxQueued: number
   initialized: boolean
   lastTools: any[]
   toolsChanged: boolean
@@ -73,16 +77,24 @@ const resetIdle = (entry: ProcessEntry, idleMs: number) => {
   entry.timer.unref?.()
 }
 
-const getEntry = (server: string, config: McpServerConfig): ProcessEntry => {
+const getEntry = (server: string, config: McpServerConfig, maxConcurrent: number, maxQueued: number): ProcessEntry => {
   const key = keyFor(server, config)
   let entry = processes.get(key)
-  if (entry && entry.client.alive) return entry
+  if (entry && entry.client.alive) {
+    entry.maxConcurrent = maxConcurrent
+    entry.maxQueued = maxQueued
+    entry.semaphore.updateLimits(maxConcurrent, maxQueued)
+    return entry
+  }
   if (entry) entry.client.close()
   entry = {
     key,
     server,
     config,
     client: makeClient(config),
+    semaphore: new Semaphore(maxConcurrent, maxQueued),
+    maxConcurrent,
+    maxQueued,
     initialized: false,
     lastTools: [],
     toolsChanged: false,
@@ -106,56 +118,63 @@ const handleRequest = async (socket: net.Socket, request: any): Promise<void> =>
     const server = String(request?.server ?? "")
     const config = request?.config as McpServerConfig
     if (!server || !config) throw new Error("solicitud MCP inválida")
-    const entry = getEntry(server, config)
+    const maxConcurrent = Math.max(1, Number(request?.maxConcurrent ?? 4))
+    const maxQueued = Math.max(0, Number(request?.maxQueued ?? 16))
+    const entry = getEntry(server, config, maxConcurrent, maxQueued)
     const op = String(request?.op ?? "")
     const idleMs = Math.max(1000, Number(request?.idleMs ?? 300_000))
     let result: any
     let toolsChanged = false
-    await withLock(entry, async () => {
-      await ensureInitialized(entry)
-      if (op === "initialize") {
-        result = { ok: true }
-      } else if (op === "listTools") {
-        const tools = await entry.client.listTools()
-        entry.lastTools = tools
-        await sleep(50)
-        toolsChanged = entry.client.toolsChanged
-        result = { tools, toolsChanged }
-      } else if (op === "callTool") {
-        const toolResult = await entry.client.callTool(
-          String(request?.params?.name ?? ""),
-          request?.params?.arguments,
-        )
-        await sleep(100)
-        toolsChanged = entry.client.toolsChanged
-        result = { result: toolResult, toolsChanged }
-      } else if (op === "consumeToolsChanged") {
+    const releaseSemaphore = await entry.semaphore.acquire()
+    try {
+      await withLock(entry, async () => {
         await ensureInitialized(entry)
-        toolsChanged = entry.client.consumeToolsChanged()
-        result = { toolsChanged }
-      } else if (op === "close") {
-        entry.client.close()
-        processes.delete(entry.key)
-        result = { ok: true }
-        return
-      } else if (op === "status") {
-        result = { ok: true }
-      } else {
-        throw new Error(`operación MCP desconocida: ${op}`)
-      }
-      entry.toolsChanged = toolsChanged
-      resetIdle(entry, idleMs)
-    })
-    socket.write(JSON.stringify({ id, result, toolsChanged }) + "\n")
-    if (toolsChanged) {
-      const notice = JSON.stringify({
-        type: "notification",
-        server,
-        method: "notifications/tools/list_changed",
+        if (op === "initialize") {
+          result = { ok: true }
+        } else if (op === "listTools") {
+          const tools = await entry.client.listTools()
+          entry.lastTools = tools
+          await sleep(50)
+          toolsChanged = entry.client.toolsChanged
+          result = { tools, toolsChanged }
+        } else if (op === "callTool") {
+          const toolResult = await entry.client.callTool(
+            String(request?.params?.name ?? ""),
+            request?.params?.arguments,
+          )
+          await sleep(100)
+          toolsChanged = entry.client.toolsChanged
+          result = { result: toolResult, toolsChanged }
+        } else if (op === "consumeToolsChanged") {
+          await ensureInitialized(entry)
+          toolsChanged = entry.client.consumeToolsChanged()
+          result = { toolsChanged }
+        } else if (op === "close") {
+          entry.client.close()
+          processes.delete(entry.key)
+          result = { ok: true }
+          return
+        } else if (op === "status") {
+          result = { ok: true }
+        } else {
+          throw new Error(`operación MCP desconocida: ${op}`)
+        }
+        entry.toolsChanged = toolsChanged
+        resetIdle(entry, idleMs)
       })
-      for (const connection of connections) {
-        connection.write(notice + "\n")
+      socket.write(JSON.stringify({ id, result, toolsChanged }) + "\n")
+      if (toolsChanged) {
+        const notice = JSON.stringify({
+          type: "notification",
+          server,
+          method: "notifications/tools/list_changed",
+        })
+        for (const connection of connections) {
+          connection.write(notice + "\n")
+        }
       }
+    } finally {
+      releaseSemaphore()
     }
   } catch (error) {
     socket.write(
