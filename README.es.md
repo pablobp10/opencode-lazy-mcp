@@ -198,20 +198,18 @@ El paquete publica `src/` tal cual (TypeScript). OpenCode lo carga directamente 
 
 ## 💖 Support
 
-If you find `opencode-lazy-mcp` useful, consider supporting its development. Every contribution, no matter the size, is greatly appreciated.
+El soporte es opcional y simple:
 
-### Choose your preferred way to contribute:
+- Cualquier donación se agradece en el proyecto.
+- Cualquier suscripción da prioridad en issues (best-effort).
 
-| Platform | Best for | Link |
-|---|---|---|
-| **GitHub Sponsors** | Developers & companies on GitHub | [Sponsor](https://github.com/sponsors/pablobp10) |
-| **Ko-fi** | Quick one-time or monthly donations | [Support](https://ko-fi.com/pablobp10) |
+### Enlaces de soporte
 
-### Why support?
+- [GitHub Sponsors](https://github.com/sponsors/pablobp10)
+- [Ko-fi](https://ko-fi.com/pablobp10)
 
-Your support helps maintain and improve `opencode-lazy-mcp`. It covers hosting, development time, and keeps the project free and open for everyone.
-
-Thank you to all our sponsors and backers! 🙏
+<!-- sponsors -->
+<!-- sponsors -->
 
 ---
 
