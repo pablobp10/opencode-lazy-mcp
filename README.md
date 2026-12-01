@@ -5,6 +5,7 @@
   <img src="https://img.shields.io/badge/engine-OpenCode%20V2-00BCD4?style=flat-square" alt="OpenCode V2">
   <img src="https://img.shields.io/badge/build-tests%20pass-4CAF50?style=flat-square" alt="tests">
   <img src="https://img.shields.io/badge/license-MIT-FF4081?style=flat-square" alt="MIT">
+  <img src="https://img.shields.io/badge/built%20with-AI-8E44AD?style=flat-square" alt="Built with AI">
   <img src="https://img.shields.io/badge/where-Termux%20%2F%20Android-3F51B5?style=flat-square" alt="platform">
 </p>
 
@@ -61,17 +62,7 @@
 npm install -g opencode-lazy-mcp
 ```
 
-### 2. Con LabSys (igual que el resto de tus plugins)
-
-LabSys hace lo mismo —`npm install -g`— y además lo anota en tu `requirements.txt` como Infrastructure-as-Code:
-
-```sh
-labsys npm opencode-lazy-mcp
-```
-
-> **En cristiano:** `labsys` es tu gestor de paquetes del laboratorio: instala y deja constancia escrita. **Técnicamente:** la función `labsys` de `~/.bashrc` llama a `npm install -g "$@"` con `OS_TAG="npm"` y registra el paquete en el manifiesto unificado.
-
-### 3. Activar en OpenCode
+### 2. Activar en OpenCode
 
 Añade el plugin a la **config del proyecto donde trabajes**:
 
@@ -187,6 +178,43 @@ El paquete publica `src/` tal cual (TypeScript). OpenCode lo carga directamente 
 
 ---
 
+## 🤖 Hecho con IA
+
+> [!NOTE]
+> Este repositorio se ha desarrollado con asistencia de IA y revisión humana. El código, tests y documentación se validan con `npm test` antes de publicar.
+
+---
+
+## 💖 Support
+
+If you find `opencode-lazy-mcp` useful, consider supporting its development. Every contribution, no matter the size, is greatly appreciated.
+
+### Choose your preferred way to contribute:
+
+| Platform | Best for | Link |
+|---|---|---|
+| **GitHub Sponsors** | Developers & companies on GitHub | [Sponsor](https://github.com/sponsors/pablobp10) |
+| **Ko-fi** | Quick one-time or monthly donations | [Support](https://ko-fi.com/pablobp10) |
+| **Open Collective** | Organizations needing transparency/invoices | [Support](https://opencollective.com/opencode-lazy-mcp) |
+
+### Why support?
+
+Your support helps maintain and improve `opencode-lazy-mcp`. It covers hosting, development time, and keeps the project free and open for everyone.
+
+Thank you to all our sponsors and backers! 🙏
+
+---
+
 ## 📄 Licencia
 
 MIT — puedes usarlo, modificarlo y publicarlo; solo mantén el aviso de copyright.
+
+<div align="center">
+
+**opencode-lazy-mcp** — Hecho con IA y ❤️
+
+[![Stars](https://img.shields.io/github/stars/pablobp10/opencode-lazy-mcp?style=social)](https://github.com/pablobp10/opencode-lazy-mcp/stargazers)
+[![Forks](https://img.shields.io/github/forks/pablobp10/opencode-lazy-mcp?style=social)](https://github.com/pablobp10/opencode-lazy-mcp/network/members)
+[![Issues](https://img.shields.io/github/issues/pablobp10/opencode-lazy-mcp?style=social)](https://github.com/pablobp10/opencode-lazy-mcp/issues)
+
+</div>
