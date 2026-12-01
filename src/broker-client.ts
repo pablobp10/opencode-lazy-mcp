@@ -27,7 +27,7 @@ const isPidAlive = (pid: number): boolean => {
 
 const resolveBrokerScript = (): { path: string; typescript: boolean } => {
   const base = new URL(".", import.meta.url)
-  const js = new URL("./broker.ts", base)
+  const js = new URL("./broker.js", base)
   if (fs.existsSync(js)) return { path: decodeURIComponent(js.pathname), typescript: false }
   const ts = new URL("./broker.ts", base)
   return { path: decodeURIComponent(ts.pathname), typescript: true }
