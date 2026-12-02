@@ -35,6 +35,31 @@ type LazyMcpOptions = {
   maxConcurrentCalls?: number
   /** Cuántas llamadas pueden esperar en cola por MCP. Defecto 16. */
   maxQueuedCalls?: number
+  /** Registrar herramientas desde caché y conectar solo en la primera llamada. Defecto true. */
+  lazyFromCache?: boolean
+  /** Filtro global de herramientas (acepta globs). */
+  toolInclude?: string[]
+  toolExclude?: string[]
+  /** Filtros de herramientas por servidor. */
+  serverTools?: Record<string, { include?: string[]; exclude?: string[] }>
+  /** Reciclar un cliente tras este tiempo de vida, aunque siga activo. 0 = desactivado. */
+  maxLifetimeMs?: number
+  /** Timeout por llamada de herramienta en ms. 0 = desactivado. */
+  callTimeoutMs?: number
+  /** Número de reintentos al fallar una llamada. Defecto 1. */
+  maxRetries?: number
+  /** Backoff base entre reintentos en ms. Defecto 200. */
+  retryBackoffMs?: number
+  /** Fallos consecutivos antes de aparcar un servidor. Defecto 3. */
+  parkAfterFailures?: number
+  /** Espera antes de volver a probar un servidor aparcado. Defecto 300000. */
+  parkedRetryMs?: number
+  /** Sanitizar caracteres Unicode invisibles en resultados. Defecto true. */
+  sanitizeResults?: boolean
+  /** Registrar el comando de estado. Defecto false. */
+  statusCommand?: boolean
+  /** Nombre del comando de estado. Defecto lazy-mcp-status. */
+  statusCommandName?: string
 }
 
 type CachedTool = {
@@ -75,6 +100,60 @@ const canVerify = (config: McpServerConfig): boolean => {
   return config.type === "local" || config.oauth === false || config.oauth == null
 }
 
+/** Coincidencia exacta o glob simple (*, ?).
+ * include gana sobre exclude cuando ambas listas aplican.
+ */
+export const matchesTool = (name: string, patterns?: string[]): boolean => {
+  if (!patterns || patterns.length === 0) return false
+  return patterns.some((pattern) => {
+    if (!/[*?]/.test(pattern)) return pattern === name
+    const escaped = pattern
+      .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/\\\*/g, ".*")
+      .replace(/\\\?/g, ".")
+    try {
+      return new RegExp(`^${escaped}$`).test(name)
+    } catch {
+      return false
+    }
+  })
+}
+
+export const shouldExposeTool = (
+  server: string,
+  name: string,
+  globalInclude: string[] | undefined,
+  globalExclude: string[] | undefined,
+  serverTools: Record<string, { include?: string[]; exclude?: string[] }> | undefined,
+): boolean => {
+  const filter = serverTools?.[server]
+  const include = filter?.include ?? globalInclude
+  const exclude = filter?.exclude ?? globalExclude
+  if (include?.length) return matchesTool(name, include)
+  if (exclude?.length && matchesTool(name, exclude)) return false
+  return true
+}
+
+/** Elimina caracteres de etiquetas Unicode invisibles (U+E0000–U+E007F). */
+export const sanitizeOutput = (text: string): string => {
+  return text.replace(/[\u{E0000}-\u{E007F}]/gu, "")
+}
+
+const withTimeout = async <T>(promise: Promise<T>, ms: number, label: string): Promise<T> => {
+  if (!ms || ms <= 0) return promise
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 export default Plugin.define({
   id: "opencode-lazy-mcp",
 
@@ -84,14 +163,27 @@ export default Plugin.define({
     const idleMs = Math.max(1000, Number(opts.idleTimeoutMs ?? 300_000))
     const healthConcurrency = Math.max(1, Math.min(32, Number(opts.healthConcurrency ?? 16)))
     const healthTtlMs = Math.max(1000, Number(opts.healthTtlMs ?? 86_400_000))
-    const verify = opts.verify === "cached" ? "cached" : "always"
+    const verify = opts.verify === "always" ? "always" : "cached"
     const enforcePermissions = opts.enforcePermissions !== false
     const sharedBroker = opts.sharedBroker !== false
     const maxConcurrentCalls = Math.max(1, Math.floor(Number(opts.maxConcurrentCalls ?? 4)))
     const maxQueuedCalls = Math.max(0, Math.floor(Number(opts.maxQueuedCalls ?? 16)))
+    const lazyFromCache = opts.lazyFromCache !== false
+    const maxLifetimeMs = Math.max(0, Number(opts.maxLifetimeMs ?? 0))
+    const callTimeoutMs = Math.max(0, Number(opts.callTimeoutMs ?? 0))
+    const maxRetries = Math.max(0, Math.floor(Number(opts.maxRetries ?? 1)))
+    const retryBackoffMs = Math.max(0, Number(opts.retryBackoffMs ?? 200))
+    const parkAfterFailures = Math.max(1, Math.floor(Number(opts.parkAfterFailures ?? 3)))
+    const parkedRetryMs = Math.max(1000, Number(opts.parkedRetryMs ?? 300_000))
+    const sanitizeResults = opts.sanitizeResults !== false
+    const statusCommand = opts.statusCommand === true
+    const statusCommandName = String(opts.statusCommandName ?? "lazy-mcp-status")
 
     const clients = new Map<string, McpClient>()
     const timers = new Map<string, ReturnType<typeof setTimeout>>()
+    const lifetimes = new Map<string, ReturnType<typeof setTimeout>>()
+    const consecutiveFailures: Record<string, number> = {}
+    const parkedUntil: Record<string, number> = {}
     const disabled: Record<string, boolean> = {}
     const configs = new Map<string, McpServerConfig>()
     const stats = {
@@ -142,6 +234,7 @@ export default Plugin.define({
           const cachedHealth = healthStore?.results?.[name]
           const cacheFresh =
             verify === "cached" &&
+            lazyFromCache &&
             healthStore != null &&
             Date.now() - healthStore.at < healthTtlMs
           if (
@@ -220,28 +313,50 @@ export default Plugin.define({
         await anyCtx.tool.reload()
       }
 
+      const closeClient = (server: string) => {
+        const idle = clients.get(server)
+        clients.delete(server)
+        const idleTimer = timers.get(server)
+        if (idleTimer) clearTimeout(idleTimer)
+        timers.delete(server)
+        const lifeTimer = lifetimes.get(server)
+        if (lifeTimer) clearTimeout(lifeTimer)
+        lifetimes.delete(server)
+        idle?.close()
+      }
+
       const clientFor = async (server: string): Promise<McpClient> => {
+        const parked = parkedUntil[server] ?? 0
+        if (parked > Date.now()) {
+          throw new Error(`MCP ${server} aparcado hasta ${new Date(parked).toISOString()}`)
+        }
+        delete parkedUntil[server]
+
         let client = clients.get(server)
         if (!client || !client.alive) {
-          if (client) client.close()
-          clients.delete(server)
-          client = makeClient(server, catalog[server].config, sharedBroker, maxConcurrentCalls, maxQueuedCalls)
+          closeClient(server)
+          client = makeClient(
+            server,
+            catalog[server].config,
+            sharedBroker,
+            maxConcurrentCalls,
+            maxQueuedCalls,
+          )
           await client.initialize()
           clients.set(server, client)
           stats.spawns[server] = (stats.spawns[server] ?? 0) + 1
+          consecutiveFailures[server] = 0
+          if (maxLifetimeMs > 0) {
+            const life = setTimeout(() => closeClient(server), maxLifetimeMs)
+            life.unref?.()
+            lifetimes.set(server, life)
+          }
         }
         const previous = timers.get(server)
         if (previous) clearTimeout(previous)
-        timers.set(
-          server,
-          setTimeout(() => {
-            const idle = clients.get(server)
-            clients.delete(server)
-            timers.delete(server)
-            idle?.close()
-          }, idleMs),
-        )
-        timers.get(server)?.unref?.()
+        const idle = setTimeout(() => closeClient(server), idleMs)
+        idle.unref?.()
+        timers.set(server, idle)
         return client
       }
 
@@ -249,6 +364,7 @@ export default Plugin.define({
         for (const [server, entry] of Object.entries(catalog)) {
           if (!healthy.has(server)) continue
           for (const tool of entry.tools) {
+            if (!shouldExposeTool(server, tool.name, opts.toolInclude, opts.toolExclude, opts.serverTools)) continue
             editor.add({
               name: tool.name,
               description: `[lazy:${server}] ${tool.description ?? tool.name}`,
@@ -277,27 +393,38 @@ export default Plugin.define({
                     },
                   })
                 }
-                const onAbort = () => {
-                  const client = clients.get(server)
-                  clients.delete(server)
-                  client?.close()
-                }
+                const onAbort = () => closeClient(server)
                 toolContext?.signal?.addEventListener?.("abort", onAbort, { once: true })
                 try {
-                  let client = await clientFor(server)
-                  await refreshSchemas(server, client)
-                  try {
-                    const result = await client.callTool(tool.name, input)
-                    return { content: resultText(result) }
-                  } catch (error) {
-                    stats.failures[server] = (stats.failures[server] ?? 0) + 1
-                    const dead = clients.get(server)
-                    clients.delete(server)
-                    dead?.close()
-                    client = await clientFor(server)
-                    const result = await client.callTool(tool.name, input)
-                    return { content: resultText(result) }
+                  let lastError: unknown
+                  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+                    if (attempt > 0) {
+                      const wait = retryBackoffMs * 2 ** (attempt - 1)
+                      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
+                    }
+                    try {
+                      const client = await clientFor(server)
+                      await refreshSchemas(server, client)
+                      const result = await withTimeout(
+                        client.callTool(tool.name, input),
+                        callTimeoutMs,
+                        `MCP ${server}/${tool.name}`,
+                      )
+                      consecutiveFailures[server] = 0
+                      const text = resultText(result)
+                      return { content: sanitizeResults ? sanitizeOutput(text) : text }
+                    } catch (error) {
+                      lastError = error
+                      stats.failures[server] = (stats.failures[server] ?? 0) + 1
+                      consecutiveFailures[server] = (consecutiveFailures[server] ?? 0) + 1
+                      closeClient(server)
+                      if (consecutiveFailures[server] >= parkAfterFailures) {
+                        parkedUntil[server] = Date.now() + parkedRetryMs
+                        break
+                      }
+                    }
                   }
+                  throw lastError ?? new Error(`MCP ${server}/${tool.name} falló`)
                 } finally {
                   toolContext?.signal?.removeEventListener?.("abort", onAbort)
                 }
@@ -307,9 +434,10 @@ export default Plugin.define({
         }
       })
 
-      commandRegistration = await anyCtx.command.transform((editor: any) => {
+      if (statusCommand) {
+        commandRegistration = await anyCtx.command.transform((editor: any) => {
         editor.add({
-          name: "lazy-mcp-status",
+          name: statusCommandName,
           description: "Muestra el estado, salud y métricas de opencode-lazy-mcp",
           execute: async ({ sessionID, delivery }: any) => {
             const mins = Math.round((Date.now() - stats.startedAt) / 60000)
@@ -327,7 +455,8 @@ export default Plugin.define({
             await ctx.session.prompt({ sessionID, text: lines.join("\n"), delivery })
           },
         })
-      })
+        })
+      }
 
       const syncConfigs = async () => {
         if (syncInProgress || !initialized) return
@@ -415,6 +544,8 @@ export default Plugin.define({
       if (syncTimer) clearInterval(syncTimer)
       for (const timer of timers.values()) clearTimeout(timer)
       timers.clear()
+      for (const timer of lifetimes.values()) clearTimeout(timer)
+      lifetimes.clear()
       for (const client of clients.values()) client.close()
       clients.clear()
       if (commandRegistration) await commandRegistration.dispose()

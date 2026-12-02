@@ -35,7 +35,7 @@ const editor = () => ({
 })
 
 const ctx = {
-  options: { sharedBroker: false, verify: "always" },
+  options: { sharedBroker: false, verify: "always", statusCommand: true },
   storage: {
     get: async (key) => stored.get(key),
     set: async (key, value) => stored.set(key, value),

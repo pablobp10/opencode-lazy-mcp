@@ -124,6 +124,18 @@ You can also use the CLI: `opencode plugin add opencode-lazy-mcp`.
 | `sharedBroker` | Reuse one MCP process across locations/sessions. | Broker client over Unix socket; daemon manages processes and idle timeout. | `true` |
 | `maxConcurrentCalls` | How many simultaneous calls per MCP. | FIFO semaphore with queue; prevents overloading slow servers. | `4` |
 | `maxQueuedCalls` | How many calls may wait in queue per MCP. | If full, the call fails fast with `MCP busy`. | `16` |
+| `lazyFromCache` | Register tools from cache and connect only on first use. | Skips probing while health cache is fresh and tool schemas are stored. | `true` |
+| `toolInclude` / `toolExclude` | Glob filters for exposed tool names, globally. | `include` wins over `exclude`; supports `*` and `?`. | none |
+| `serverTools` | Per-server tool filters. | `{ server: { include?, exclude? } }`; overrides global filters for that server. | none |
+| `maxLifetimeMs` | Recycle an MCP after this total age, even if active. | Lifetime timer closes the client and it restarts on next call. | `0` (off) |
+| `callTimeoutMs` | Hard timeout per tool call. | `Promise.race` wrapper around `callTool`. | `0` (off) |
+| `maxRetries` | Retries after a failed call. | Rebuilds the client between attempts, then parks the server if configured. | `1` |
+| `retryBackoffMs` | Base backoff between retries. | Exponential: `base * 2^(attempt-1)`. | `200` |
+| `parkAfterFailures` | Consecutive failures before parking a server. | Parked servers refuse calls until `parkedRetryMs` elapses. | `3` |
+| `parkedRetryMs` | Wait before retrying a parked server. | Timestamp-based gate in `clientFor()`. | `300000` (5 min) |
+| `sanitizeResults` | Strip invisible Unicode tag characters from results. | Removes `U+E0000–U+E007F` (prompt-injection smuggling). | `true` |
+| `statusCommand` | Register the status slash command. | Was removed from docs; opt-in only. | `false` |
+| `statusCommandName` | Name of the status command. | Renames `/lazy-mcp-status`. | `lazy-mcp-status` |
 
 ---
 

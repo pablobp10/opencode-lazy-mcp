@@ -24,7 +24,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --experimental-strip-types test/plugin.test.mjs && node --experimental-strip-types test/http-client.test.mjs && node --experimental-strip-types test/broker.test.mjs && node --experimental-strip-types test/broker-stale-lock.test.mjs && node --experimental-strip-types test/concurrency.test.mjs",
+    "test": "node --experimental-strip-types test/plugin.test.mjs && node --experimental-strip-types test/http-client.test.mjs && node --experimental-strip-types test/broker.test.mjs && node --experimental-strip-types test/broker-stale-lock.test.mjs && node --experimental-strip-types test/concurrency.test.mjs && node --experimental-strip-types test/options.test.mjs",
     "prepublishOnly": "npm run build"
   },
   "files": [

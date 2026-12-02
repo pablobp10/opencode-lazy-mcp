@@ -124,6 +124,18 @@ También puedes usar el CLI: `opencode plugin add opencode-lazy-mcp`.
 | `sharedBroker` | Reutilizar un solo proceso MCP entre ubicaciones/sesiones. | Cliente broker sobre socket Unix; el daemon gestiona procesos e idle timeout. | `true` |
 | `maxConcurrentCalls` | Cuántas llamadas simultáneas por MCP. | Semáforo con cola FIFO; evita saturar servidores lentos. | `4` |
 | `maxQueuedCalls` | Cuántas llamadas pueden esperar en cola por MCP. | Si se llena, la llamada falla rápido con `MCP ocupado`. | `16` |
+| `lazyFromCache` | Registrar herramientas desde caché y conectar solo en el primer uso. | Omite el probe mientras la caché de salud esté fresca y haya esquemas guardados. | `true` |
+| `toolInclude` / `toolExclude` | Filtros glob de nombres de herramientas, globales. | `include` gana sobre `exclude`; admite `*` y `?`. | ninguno |
+| `serverTools` | Filtros de herramientas por servidor. | `{ servidor: { include?, exclude? } }`; sobrescribe los globales. | ninguno |
+| `maxLifetimeMs` | Reciclar un MCP tras este tiempo de vida, aunque esté activo. | Temporizador que cierra el cliente; se reinicia en la siguiente llamada. | `0` (off) |
+| `callTimeoutMs` | Timeout por llamada de herramienta. | Envoltorio `Promise.race` sobre `callTool`. | `0` (off) |
+| `maxRetries` | Reintentos tras una llamada fallida. | Reconstruye el cliente entre intentos y aparca si procede. | `1` |
+| `retryBackoffMs` | Backoff base entre reintentos. | Exponencial: `base * 2^(intentos-1)`. | `200` |
+| `parkAfterFailures` | Fallos consecutivos antes de aparcar un servidor. | Los servidores aparcados rechazan llamadas hasta `parkedRetryMs`. | `3` |
+| `parkedRetryMs` | Espera antes de reintentar un servidor aparcado. | Puerta por timestamp en `clientFor()`. | `300000` (5 min) |
+| `sanitizeResults` | Eliminar caracteres Unicode invisibles de los resultados. | Quita `U+E0000–U+E007F` (contrabando de prompt injection). | `true` |
+| `statusCommand` | Registrar el comando de estado. | Se quitó de la doc; solo se activa si lo pides. | `false` |
+| `statusCommandName` | Nombre del comando de estado. | Renombra `/lazy-mcp-status`. | `lazy-mcp-status` |
 
 ---
 
