@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 
-## [0.1.12] - 2026-12-02
+## [0.1.13] - 2026-12-02
 
 ### Added
 - Schema-cache lazy start, global/per-server tool filters with globs, tool-call timeouts, exponential retries with parked servers, result sanitization, client max lifetime, and an opt-in configurable status command.
