@@ -53,21 +53,30 @@ const waitForSocket = async (socketPath: string, timeoutMs: number): Promise<voi
   throw new Error("el broker no arrancó a tiempo")
 }
 
-const acquireLock = async (): Promise<number> => {
-  const file = lockPath()
+const acquireLock = async (socketPath: string): Promise<number> => {
+  const file = socketPath + ".lock"
   for (let attempt = 0; attempt < 50; attempt += 1) {
     try {
       const fd = fs.openSync(file, "wx")
       fs.writeFileSync(file, String(process.pid))
       return fd
     } catch {
+      let stale = false
       try {
         const pid = Number(fs.readFileSync(file, "utf8"))
-        if (pid && !isPidAlive(pid)) {
-          fs.unlinkSync(file)
-          continue
+        if (!pid || !isPidAlive(pid)) {
+          stale = true
+        } else if (!(await canConnect(socketPath))) {
+          // El PID puede haber sido reciclado por otro proceso: un socket
+          // inalcanzable es la única prueba fiable de que el broker murió.
+          // Breve gracia por si el broker está arrancando.
+          await sleep(200)
+          stale = !(await canConnect(socketPath))
         }
       } catch {
+        stale = true
+      }
+      if (stale) {
         try {
           fs.unlinkSync(file)
         } catch {
@@ -87,7 +96,7 @@ export const ensureBroker = async (): Promise<string> => {
 
   let fd: number | null = null
   try {
-    fd = await acquireLock()
+    fd = await acquireLock(socketPath)
     if (await canConnect(socketPath)) return socketPath
 
     try {

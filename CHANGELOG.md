@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here.
 
+## [0.1.12] - 2026-12-02
+
+### Fixed
+- Stale broker lock with a recycled PID no longer blocks every health check. The lock is discarded when the socket is unreachable, so the broker respawns and MCPs get disabled again.
+
 ## [0.1.11] - 2026-12-01
 
 ### Changed

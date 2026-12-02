@@ -186,19 +186,28 @@ const handleRequest = async (socket: net.Socket, request: any): Promise<void> =>
   }
 }
 
-const acquireLock = async (): Promise<number> => {
-  const file = lockPath()
+const acquireLock = async (socketPath: string): Promise<number> => {
+  const file = socketPath + ".lock"
   for (let attempt = 0; attempt < 50; attempt += 1) {
     try {
-      return fs.openSync(file, "wx")
+      const fd = fs.openSync(file, "wx")
+      fs.writeFileSync(file, String(process.pid))
+      return fd
     } catch {
+      let stale = false
       try {
         const pid = Number(fs.readFileSync(file, "utf8"))
-        if (pid && !isPidAlive(pid)) {
-          fs.unlinkSync(file)
-          continue
+        if (!pid || !isPidAlive(pid)) {
+          stale = true
+        } else if (!(await canConnect(socketPath))) {
+          // PID reciclado: solo un socket que responde prueba que el broker vive.
+          await sleep(200)
+          stale = !(await canConnect(socketPath))
         }
       } catch {
+        stale = true
+      }
+      if (stale) {
         try {
           fs.unlinkSync(file)
         } catch {
@@ -221,9 +230,19 @@ const isPidAlive = (pid: number): boolean => {
   }
 }
 
+const canConnect = async (socketPath: string): Promise<boolean> =>
+  new Promise((resolve) => {
+    const probe = net.createConnection(socketPath)
+    probe.on("connect", () => {
+      probe.end()
+      resolve(true)
+    })
+    probe.on("error", () => resolve(false))
+  })
+
 export const runBroker = async (): Promise<void> => {
   const socketPath = brokerSocketPath()
-  const lock = await acquireLock()
+  const lock = await acquireLock(socketPath)
   try {
     // Si ya hay un broker vivo, salir sin hacer nada.
     try {
