@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here.
 
+## [0.1.15] - 2026-12-02
+
+### Fixed
+- Cached-healthy MCPs are disabled before OpenCode's first reload, so they no longer spawn briefly at startup.
+
 ## [0.1.14] - 2026-12-02
 
 ### Added

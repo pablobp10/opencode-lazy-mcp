@@ -169,6 +169,21 @@ export default Plugin.define({
           configs.set(name, config as McpServerConfig)
         }
       }
+      // Aplicar el estado cacheado ANTES del primer reload de OpenCode para
+      // que los MCP sanos nunca lleguen a arrancar en el arranque.
+      const cacheFresh =
+        verify === "cached" &&
+        lazyFromCache &&
+        healthStore != null &&
+        Date.now() - healthStore.at < healthTtlMs
+      if (cacheFresh) {
+        for (const [name, config] of configs) {
+          const cached = healthStore?.results?.[name]
+          if (cached?.ok && cached.hash === hash(config) && catalog[name]?.tools?.length) {
+            disabled[name] = true
+          }
+        }
+      }
       for (const [name, value] of Object.entries(disabled)) {
         if (editor.get(name)) {
           editor.update(name, (server: any) => {
