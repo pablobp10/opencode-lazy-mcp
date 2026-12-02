@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/pablobp10/opencode-lazy-mcp/main/docs/plugin-options.schema.json",
+  "title": "opencode-lazy-mcp options",
+  "description": "Opciones del plugin opencode-lazy-mcp. No es validado por OpenCode; se usa como referencia para editores y documentaci\u00f3n.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "servers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "idleTimeoutMs": {
+      "type": "number",
+      "minimum": 1000,
+      "default": 300000
+    },
+    "healthConcurrency": {
+      "type": "number",
+      "minimum": 1,
+      "maximum": 32,
+      "default": 16
+    },
+    "verify": {
+      "type": "string",
+      "enum": [
+        "always",
+        "cached"
+      ],
+      "default": "cached"
+    },
+    "healthTtlMs": {
+      "type": "number",
+      "minimum": 1000,
+      "default": 86400000
+    },
+    "enforcePermissions": {
+      "type": "boolean",
+      "default": true
+    },
+    "sharedBroker": {
+      "type": "boolean",
+      "default": true
+    },
+    "maxConcurrentCalls": {
+      "type": "number",
+      "minimum": 1,
+      "default": 4
+    },
+    "maxQueuedCalls": {
+      "type": "number",
+      "minimum": 0,
+      "default": 16
+    },
+    "lazyFromCache": {
+      "type": "boolean",
+      "default": true
+    },
+    "toolInclude": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "toolExclude": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "serverTools": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "include": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "exclude": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "maxLifetimeMs": {
+      "type": "number",
+      "minimum": 0,
+      "default": 0
+    },
+    "callTimeoutMs": {
+      "type": "number",
+      "minimum": 0,
+      "default": 0
+    },
+    "maxRetries": {
+      "type": "number",
+      "minimum": 0,
+      "default": 1
+    },
+    "retryBackoffMs": {
+      "type": "number",
+      "minimum": 0,
+      "default": 200
+    },
+    "parkAfterFailures": {
+      "type": "number",
+      "minimum": 1,
+      "default": 3
+    },
+    "parkedRetryMs": {
+      "type": "number",
+      "minimum": 1000,
+      "default": 300000
+    },
+    "sanitizeResults": {
+      "type": "boolean",
+      "default": true
+    },
+    "statusCommand": {
+      "type": "boolean",
+      "default": false
+    },
+    "statusCommandName": {
+      "type": "string",
+      "default": "lazy-mcp-status"
+    },
+    "permissionResource": {
+      "type": "string",
+      "default": "*"
+    },
+    "permissionSave": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "permissionMetadata": {
+      "type": "boolean",
+      "default": true
+    },
+    "normalizePermissionNames": {
+      "type": "boolean",
+      "default": true
+    }
+  }
+}

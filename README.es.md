@@ -136,6 +136,10 @@ También puedes usar el CLI: `opencode plugin add opencode-lazy-mcp`.
 | `sanitizeResults` | Eliminar caracteres Unicode invisibles de los resultados. | Quita `U+E0000–U+E007F` (contrabando de prompt injection). | `true` |
 | `statusCommand` | Registrar el comando de estado. | Se quitó de la doc; solo se activa si lo pides. | `false` |
 | `statusCommandName` | Nombre del comando de estado. | Renombra `/lazy-mcp-status`. | `lazy-mcp-status` |
+| `permissionResource` | Recurso pasado a `permission.assert`. | Por defecto `*` para que las reglas usen la action normalizada. | `*` |
+| `permissionSave` | Patrones guardados al pulsar “Allow always”. | Se persisten con `permission.assert`. | `["*"]` |
+| `permissionMetadata` | Incluir detalle de servidor/herramienta en el prompt. | Va en `metadata` (no se compara en reglas). | `true` |
+| `normalizePermissionNames` | Normalizar nombres a `[A-Za-z0-9_-]` en permisos. | Puntos y otros caracteres pasan a `_`, como OpenCode. | `true` |
 
 ---
 
@@ -224,6 +228,35 @@ El reconocimiento de sponsors y la prioridad en issues se automatizan con GitHub
 
 <!-- sponsors -->
 <!-- sponsors -->
+
+---
+
+## 🔐 Permisos
+
+Las herramientas proxy verifican acciones `<servidor>_<herramienta>`, así que puedes controlarlas con reglas de OpenCode V2:
+
+```jsonc
+{
+  "permissions": [
+    { "action": "github_*", "resource": "*", "effect": "deny" },
+    { "action": "github_get_issue", "resource": "*", "effect": "allow" }
+  ]
+}
+```
+
+Las acciones se normalizan a letras, dígitos, `_` y `-`. Usa `enforcePermissions: false` solo si quieres renunciar al control por herramienta.
+
+El esquema completo de opciones está en [`docs/plugin-options.schema.json`](docs/plugin-options.schema.json).
+
+---
+
+## 🩺 Doctor
+
+```sh
+npx opencode-lazy-mcp doctor --config ./opencode.json --json
+```
+
+Comprueba la configuración, descubre MCPs, lista herramientas expuestas y muestra acciones de permisos listas para copiar. Devuelve código `1` si hay errores.
 
 ---
 

@@ -136,6 +136,10 @@ You can also use the CLI: `opencode plugin add opencode-lazy-mcp`.
 | `sanitizeResults` | Strip invisible Unicode tag characters from results. | Removes `U+E0000–U+E007F` (prompt-injection smuggling). | `true` |
 | `statusCommand` | Register the status slash command. | Was removed from docs; opt-in only. | `false` |
 | `statusCommandName` | Name of the status command. | Renames `/lazy-mcp-status`. | `lazy-mcp-status` |
+| `permissionResource` | Resource passed to `permission.assert`. | Default `*` so rules target the normalized action. | `*` |
+| `permissionSave` | Patterns saved on “Allow always”. | Persisted with `permission.assert`. | `["*"]` |
+| `permissionMetadata` | Include server/tool detail in the permission prompt. | Passed as `metadata` (not matched by rules). | `true` |
+| `normalizePermissionNames` | Normalize names to `[A-Za-z0-9_-]` for permissions. | Dots and other characters become `_`, matching OpenCode. | `true` |
 
 ---
 
@@ -224,6 +228,35 @@ Sponsor recognition and issue priority are automated with GitHub Actions.
 
 <!-- sponsors -->
 <!-- sponsors -->
+
+---
+
+## 🔐 Permissions
+
+Proxy tools assert `<server>_<tool>` actions, so you can control them with OpenCode V2 rules:
+
+```jsonc
+{
+  "permissions": [
+    { "action": "github_*", "resource": "*", "effect": "deny" },
+    { "action": "github_get_issue", "resource": "*", "effect": "allow" }
+  ]
+}
+```
+
+Actions are normalized to letters, digits, `_` and `-`. Use `enforcePermissions: false` only if you intentionally want no per-tool control.
+
+The full option schema is available at [`docs/plugin-options.schema.json`](docs/plugin-options.schema.json) for editor tooling.
+
+---
+
+## 🩺 Doctor
+
+```sh
+npx opencode-lazy-mcp doctor --config ./opencode.json --json
+```
+
+Checks config, discovers MCP servers, lists exposed tools and prints copy-pasteable permission actions. Exit code is `1` on errors.
 
 ---
 

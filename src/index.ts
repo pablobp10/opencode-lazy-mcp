@@ -8,6 +8,7 @@ import {
 import { HttpMcpClient } from "./http-client.ts"
 import { BrokerMcpClient } from "./broker-client.ts"
 import { LimitedMcpClient } from "./concurrency.ts"
+import { parseOptions, type LazyMcpOptions } from "./options.ts"
 
 /**
  * Mantiene los MCP locales/remotos desconectados de OpenCode y registra sus
@@ -15,52 +16,6 @@ import { LimitedMcpClient } from "./concurrency.ts"
  * Ejecuta las llamadas directamente contra el servidor (stdio, HTTP o broker
  * compartido), sin pedir un reintento al modelo.
  */
-
-type LazyMcpOptions = {
-  /** Servidores a gestionar. Por defecto, todos los configurados. */
-  servers?: string[]
-  /** Ms de inactividad antes de cerrar el cliente. Defecto 300000. */
-  idleTimeoutMs?: number
-  /** Cuántos health checks corren a la vez. Defecto 16. */
-  healthConcurrency?: number
-  /** Verificar todos en cada arranque, o reutilizar caché reciente. */
-  verify?: "always" | "cached"
-  /** TTL de la caché de salud cuando verify=cached. Defecto 24 h. */
-  healthTtlMs?: number
-  /** Llamar a ctx.permission.assert antes de ejecutar. Defecto true. */
-  enforcePermissions?: boolean
-  /** Usar un broker compartido entre ubicaciones/sesiones. Defecto true. */
-  sharedBroker?: boolean
-  /** Cuántas llamadas simultáneas por MCP. Defecto 4. */
-  maxConcurrentCalls?: number
-  /** Cuántas llamadas pueden esperar en cola por MCP. Defecto 16. */
-  maxQueuedCalls?: number
-  /** Registrar herramientas desde caché y conectar solo en la primera llamada. Defecto true. */
-  lazyFromCache?: boolean
-  /** Filtro global de herramientas (acepta globs). */
-  toolInclude?: string[]
-  toolExclude?: string[]
-  /** Filtros de herramientas por servidor. */
-  serverTools?: Record<string, { include?: string[]; exclude?: string[] }>
-  /** Reciclar un cliente tras este tiempo de vida, aunque siga activo. 0 = desactivado. */
-  maxLifetimeMs?: number
-  /** Timeout por llamada de herramienta en ms. 0 = desactivado. */
-  callTimeoutMs?: number
-  /** Número de reintentos al fallar una llamada. Defecto 1. */
-  maxRetries?: number
-  /** Backoff base entre reintentos en ms. Defecto 200. */
-  retryBackoffMs?: number
-  /** Fallos consecutivos antes de aparcar un servidor. Defecto 3. */
-  parkAfterFailures?: number
-  /** Espera antes de volver a probar un servidor aparcado. Defecto 300000. */
-  parkedRetryMs?: number
-  /** Sanitizar caracteres Unicode invisibles en resultados. Defecto true. */
-  sanitizeResults?: boolean
-  /** Registrar el comando de estado. Defecto false. */
-  statusCommand?: boolean
-  /** Nombre del comando de estado. Defecto lazy-mcp-status. */
-  statusCommandName?: string
-}
 
 type CachedTool = {
   name: string
@@ -135,6 +90,10 @@ export const shouldExposeTool = (
 }
 
 /** Elimina caracteres de etiquetas Unicode invisibles (U+E0000–U+E007F). */
+/** Normaliza un nombre al convention de OpenCode: solo letras, dígitos, _ y -. */
+export const permToken = (value: string, normalize: boolean): string =>
+  normalize ? value.replace(/[^A-Za-z0-9_-]/g, "_") : value
+
 export const sanitizeOutput = (text: string): string => {
   return text.replace(/[\u{E0000}-\u{E007F}]/gu, "")
 }
@@ -159,7 +118,7 @@ export default Plugin.define({
 
   async setup(ctx) {
     const anyCtx = ctx as any
-    const opts = (ctx.options ?? {}) as LazyMcpOptions
+    const opts = parseOptions(ctx.options ?? {})
     const idleMs = Math.max(1000, Number(opts.idleTimeoutMs ?? 300_000))
     const healthConcurrency = Math.max(1, Math.min(32, Number(opts.healthConcurrency ?? 16)))
     const healthTtlMs = Math.max(1000, Number(opts.healthTtlMs ?? 86_400_000))
@@ -178,6 +137,10 @@ export default Plugin.define({
     const sanitizeResults = opts.sanitizeResults !== false
     const statusCommand = opts.statusCommand === true
     const statusCommandName = String(opts.statusCommandName ?? "lazy-mcp-status")
+    const permissionResource = String(opts.permissionResource ?? "*")
+    const permissionSave = opts.permissionSave ?? ["*"]
+    const permissionMetadata = opts.permissionMetadata !== false
+    const normalizePermissionNames = opts.normalizePermissionNames !== false
 
     const clients = new Map<string, McpClient>()
     const timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -375,6 +338,7 @@ export default Plugin.define({
               execute: async (input: unknown, toolContext: any) => {
                 stats.calls[server] = (stats.calls[server] ?? 0) + 1
                 if (enforcePermissions && toolContext?.sessionID && anyCtx.permission?.assert) {
+                  const action = `${permToken(server, normalizePermissionNames)}_${permToken(tool.name, normalizePermissionNames)}`
                   await anyCtx.permission.assert({
                     sessionID: toolContext.sessionID,
                     agent: toolContext.agent,
@@ -383,14 +347,12 @@ export default Plugin.define({
                       messageID: toolContext.messageID,
                       id: toolContext.id,
                     },
-                    action: `${server}_${tool.name}`,
-                    resources: [`${server}:${tool.name}`],
-                    save: [],
-                    metadata: {
-                      server,
-                      tool: tool.name,
-                      arguments: input,
-                    },
+                    action,
+                    resources: [permissionResource],
+                    save: permissionSave,
+                    metadata: permissionMetadata
+                      ? { server, tool: tool.name, arguments: input }
+                      : undefined,
                   })
                 }
                 const onAbort = () => closeClient(server)

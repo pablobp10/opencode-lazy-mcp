@@ -1,6 +1,6 @@
 {
   "name": "opencode-lazy-mcp",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "OpenCode plugin that keeps MCP servers disconnected until a tool from them is requested",
   "type": "module",
   "license": "MIT",
@@ -24,7 +24,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --experimental-strip-types test/plugin.test.mjs && node --experimental-strip-types test/http-client.test.mjs && node --experimental-strip-types test/broker.test.mjs && node --experimental-strip-types test/broker-stale-lock.test.mjs && node --experimental-strip-types test/concurrency.test.mjs && node --experimental-strip-types test/options.test.mjs",
+    "test": "node --experimental-strip-types test/plugin.test.mjs && node --experimental-strip-types test/http-client.test.mjs && node --experimental-strip-types test/broker.test.mjs && node --experimental-strip-types test/broker-stale-lock.test.mjs && node --experimental-strip-types test/concurrency.test.mjs && node --experimental-strip-types test/options.test.mjs && node --experimental-strip-types test/doctor.test.mjs",
     "prepublishOnly": "npm run build"
   },
   "files": [
@@ -42,6 +42,7 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
-    "opencode-lazy-mcp-broker": "dist/broker-main.js"
+    "opencode-lazy-mcp-broker": "dist/broker-main.js",
+    "opencode-lazy-mcp": "dist/doctor-main.js"
   }
 }

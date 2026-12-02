@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here.
 
+## [0.1.14] - 2026-12-02
+
+### Added
+- Normalized per-tool permission actions (`<server>_<tool>`) configurable via `permissionResource`, `permissionSave`, `permissionMetadata` and `normalizePermissionNames`.
+- Runtime option validation with `parseOptions`, unknown-key warnings and a published JSON Schema (`docs/plugin-options.schema.json`).
+- `npx opencode-lazy-mcp doctor` CLI for checking config, plugin options and MCP connectivity without starting OpenCode.
+
 ## [0.1.13] - 2026-12-02
 
 ### Added
