@@ -117,14 +117,16 @@ También puedes usar el CLI: `opencode plugin add opencode-lazy-mcp`.
 |---|---|---|---|
 | `servers` | Qué neveras quieres que gestione. Si no lo dices, todas las que sean locales. | Filtra los nombres devueltos por `ctx.mcp.list()`; solo acepta `type: local` con `command` array. | todos los MCP locales |
 | `idleTimeoutMs` | Cuánto tarda en apagarse un MCP después de usarlo. | Temporizador `unref()` por servidor; al vencer, `client.close()` (SIGTERM). | `300000` (5 min) |
-| `healthConcurrency` | Cuántos MCPs se comprueban a la vez al arrancar. | Pool de workers con límite (1–32) sobre la cola de servidores; `Promise.all` de los workers. | `16` |
+| `healthConcurrency` | Cuántos MCPs se comprueban a la vez al arrancar cuando se usa la ruta con caché. | Pool de workers con límite (1–32) sobre la cola de servidores; `Promise.all` de los workers. | `16` |
+| `coldStartBatchSize` | Cuántos MCPs conecta OpenCode a la vez en un arranque en frío. | Todos empiezan desactivados; cada lote se activa con `mcp.transform` + `reload`, se comprueba y los sanos se desactivan antes del siguiente lote. Los fallidos siguen conectados. | `2` |
+| `coldStartBatchTimeoutMs` | Tiempo máximo de espera a que un lote deje de estar `pending`. | Sondea `mcp.list()` cada 100 ms; si no hay estados, comprueba directamente. | `30000` |
 | `verify` | Verificar siempre o fiarse de una comprobación reciente. | `"always"` prueba cada MCP en cada arranque; `"cached"` reutiliza `health` si no ha caducado. | `"cached"` |
 | `healthTtlMs` | Cuánto dura la caché de salud con `verify: "cached"`. | Compara timestamp y hash de la configuración; si cambia, vuelve a verificar. | `86400000` (24 h) |
 | `enforcePermissions` | Respetar las reglas `deny` de OpenCode para MCPs. | `ctx.permission.assert` antes de ejecutar cada herramienta proxy. | `true` |
 | `sharedBroker` | Reutilizar un solo proceso MCP entre ubicaciones/sesiones. | Cliente broker sobre socket Unix; el daemon gestiona procesos e idle timeout. | `true` |
 | `maxConcurrentCalls` | Cuántas llamadas simultáneas por MCP. | Semáforo con cola FIFO; evita saturar servidores lentos. | `4` |
 | `maxQueuedCalls` | Cuántas llamadas pueden esperar en cola por MCP. | Si se llena, la llamada falla rápido con `MCP ocupado`. | `16` |
-| `lazyFromCache` | Registrar herramientas desde caché y conectar solo en el primer uso. | Omite el probe mientras la caché de salud esté fresca y haya esquemas guardados. | `true` |
+| `lazyFromCache` | Ruta rápida opcional: fiarse de una caché de salud fresca para que los MCP cacheados nunca arranquen. | Omite el probe mientras la caché de salud esté fresca y haya esquemas guardados. Desactivada por defecto para que todo arranque pase por el arranque por lotes. | `false` |
 | `toolInclude` / `toolExclude` | Filtros glob de nombres de herramientas, globales. | `include` gana sobre `exclude`; admite `*` y `?`. | ninguno |
 | `serverTools` | Filtros de herramientas por servidor. | `{ servidor: { include?, exclude? } }`; sobrescribe los globales. | ninguno |
 | `maxLifetimeMs` | Reciclar un MCP tras este tiempo de vida, aunque esté activo. | Temporizador que cierra el cliente; se reinicia en la siguiente llamada. | `0` (off) |
@@ -164,7 +166,7 @@ El test usa un `ctx` simulado (`mcp`, `tool`, `storage`) y un servidor MCP stdio
 | 👀 En cristiano | 🔧 Técnicamente |
 |---|---|
 | Los MCP remotos con OAuth quedan fuera. | Se gestionan `local` (stdio) y `remote` (Streamable HTTP sin OAuth, como `gh_grep`). Un remoto con OAuth se deja bajo gestión de OpenCode porque el plugin no hace el flujo de autorización. |
-| El arranque tarda unos segundos la primera vez. | Health check paralelo (16 por defecto). Con `verify: "cached"` (default) se reutiliza la caché mientras no caduque. |
+| El arranque tarda unos segundos y con muchos MCP va a propósito por tandas. | En frío se cargan `coldStartBatchSize` MCPs a la vez (2 por defecto), se comprueba cada tanda y se desactivan los sanos antes de seguir. La ruta rápida con caché es opcional con `lazyFromCache: true`. |
 | Un servidor con `npx` deja procesos huérfanos. | El cliente stdio lanza el proceso en su propio grupo y mata el grupo entero (`SIGTERM`, luego `SIGKILL`). |
 | Un servidor muy antiguo podría no entenderse. | El handshake negocia `protocolVersion: 2025-11-25`. |
 | En Android el watcher de directorios no está soportado. | OpenCode vigila los archivos `src/*.ts` con backend `node`; el directorio da `watcher backend not supported`, pero la carga del plugin funciona (verificado en el log). |

@@ -117,14 +117,16 @@ You can also use the CLI: `opencode plugin add opencode-lazy-mcp`.
 |---|---|---|---|
 | `servers` | Which fridges you want managed. If omitted, all local ones. | Filters names returned by `ctx.mcp.list()`; only accepts `type: local` with a `command` array. | all local MCPs |
 | `idleTimeoutMs` | How long after use before an MCP shuts down. | `unref()` timer per server; when it expires, `client.close()` (SIGTERM). | `300000` (5 min) |
-| `healthConcurrency` | How many MCPs are checked at startup at once. | Worker pool with limit (1–32) over the server queue; workers use `Promise.all`. | `16` |
+| `healthConcurrency` | How many MCPs are checked at startup at once when the cache path is enabled. | Worker pool with limit (1–32) over the server queue; workers use `Promise.all`. | `16` |
+| `coldStartBatchSize` | How many MCPs OpenCode connects at once on a cold start. | Every server starts disabled; each batch is enabled with `mcp.transform` + `reload`, checked, and healthy ones are disabled again before the next batch. Failed ones stay connected. | `2` |
+| `coldStartBatchTimeoutMs` | Max wait for a batch to stop being `pending`. | Polls `mcp.list()` every 100 ms; if statuses are unavailable, it probes immediately. | `30000` |
 | `verify` | Always verify or trust a recent check. | `"always"` tests each MCP on every startup; `"cached"` reuses `health` while not expired. | `"cached"` |
 | `healthTtlMs` | How long health cache lasts with `verify: "cached"`. | Compares timestamp and config hash; if changed, verifies again. | `86400000` (24 h) |
 | `enforcePermissions` | Respect OpenCode `deny` rules for MCPs. | `ctx.permission.assert` before executing each proxy tool. | `true` |
 | `sharedBroker` | Reuse one MCP process across locations/sessions. | Broker client over Unix socket; daemon manages processes and idle timeout. | `true` |
 | `maxConcurrentCalls` | How many simultaneous calls per MCP. | FIFO semaphore with queue; prevents overloading slow servers. | `4` |
 | `maxQueuedCalls` | How many calls may wait in queue per MCP. | If full, the call fails fast with `MCP busy`. | `16` |
-| `lazyFromCache` | Register tools from cache and connect only on first use. | Skips probing while health cache is fresh and tool schemas are stored. | `true` |
+| `lazyFromCache` | Opt-in fast path: trust a fresh health cache so cached MCPs never start. | Skips probing while health cache is fresh and tool schemas are stored. Disabled by default so every startup goes through the batched cold start. | `false` |
 | `toolInclude` / `toolExclude` | Glob filters for exposed tool names, globally. | `include` wins over `exclude`; supports `*` and `?`. | none |
 | `serverTools` | Per-server tool filters. | `{ server: { include?, exclude? } }`; overrides global filters for that server. | none |
 | `maxLifetimeMs` | Recycle an MCP after this total age, even if active. | Lifetime timer closes the client and it restarts on next call. | `0` (off) |
@@ -164,7 +166,7 @@ The test uses a simulated `ctx` (`mcp`, `tool`, `storage`) and a real stdio MCP 
 | 👀 Plain English | 🔧 Technical |
 |---|---|
 | Remote MCPs with OAuth are out of scope. | `local` (stdio) and `remote` (Streamable HTTP without OAuth, like `gh_grep`) are managed. A remote with OAuth is left to OpenCode because the plugin does not perform the authorization flow. |
-| Startup takes a few seconds the first time. | Parallel health check (16 by default). With `verify: "cached"` (default), cache is reused while not expired. |
+| Startup takes a few seconds; with many MCPs it is deliberately staggered. | Cold start loads `coldStartBatchSize` MCPs at a time (2 by default), checks each batch and disables healthy ones before continuing. The old cache fast path is opt-in with `lazyFromCache: true`. |
 | An `npx` server leaves orphan processes. | The stdio client launches the process in its own group and kills the whole group (`SIGTERM`, then `SIGKILL`). |
 | A very old server might not be understood. | Handshake negotiates `protocolVersion: 2025-11-25`. |
 | On Android, directory watching is not supported. | OpenCode watches `src/*.ts` with the `node` backend; directories report `watcher backend not supported`, but plugin loading works (verified in the log). |

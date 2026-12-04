@@ -18,6 +18,18 @@ const { default: plugin } = await import("../src/index.ts")
 
 const mockServer = path.join(here, "mock-mcp.cjs")
 const stored = new Map()
+// Entradas huérfanas de una sesión anterior: gh_grep NO está en la config
+// (lo inyecta oh-my-opencode-slim) y no debe quedar en catálogo/health.
+stored.set("catalog", {
+  gh_grep: {
+    config: { type: "remote", url: "https://mcp.grep.app" },
+    tools: [{ name: "orphan", description: "", inputSchema: {} }],
+  },
+})
+stored.set("health", {
+  at: Date.now(),
+  results: { gh_grep: { ok: false, hash: "orphan" } },
+})
 const servers = new Map([
   ["stub", { type: "local", command: [process.execPath, mockServer], environment: {}, cwd: undefined }],
   ["bad", { type: "local", command: ["/no/existe/mcp-server"], environment: {}, cwd: undefined }],
@@ -87,8 +99,12 @@ const assert = (cond, message) => {
   console.log("OK  " + message)
 }
 
+const catalogAfter = stored.get("catalog") ?? {}
+const healthAfter = stored.get("health")?.results ?? {}
+assert(!("gh_grep" in catalogAfter), "catálogo descarta MCPs huérfanos ausentes en config")
+assert(!("gh_grep" in healthAfter), "health descarta MCPs huérfanos ausentes en config")
 assert(servers.get("stub").disabled === true, "servidor sano queda disabled tras setup")
-assert(servers.get("bad").disabled === undefined, "servidor que falla NO se desactiva")
+assert(servers.get("bad").disabled !== true, "servidor que falla NO se desactiva")
 assert(registeredTools.length === 1, "registra herramientas solo del servidor sano")
 const tool = registeredTools[0]
 assert(tool.name === "echo", "nombre de herramienta: echo")

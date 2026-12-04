@@ -98,6 +98,8 @@ export const sanitizeOutput = (text: string): string => {
   return text.replace(/[\u{E0000}-\u{E007F}]/gu, "")
 }
 
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
 const withTimeout = async <T>(promise: Promise<T>, ms: number, label: string): Promise<T> => {
   if (!ms || ms <= 0) return promise
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -121,6 +123,8 @@ export default Plugin.define({
     const opts = parseOptions(ctx.options ?? {})
     const idleMs = Math.max(1000, Number(opts.idleTimeoutMs ?? 300_000))
     const healthConcurrency = Math.max(1, Math.min(32, Number(opts.healthConcurrency ?? 16)))
+    const coldStartBatchSize = Math.max(1, Math.floor(Number(opts.coldStartBatchSize ?? 2)))
+    const coldStartBatchTimeoutMs = Math.max(100, Number(opts.coldStartBatchTimeoutMs ?? 30_000))
     const healthTtlMs = Math.max(1000, Number(opts.healthTtlMs ?? 86_400_000))
     const verify = opts.verify === "always" ? "always" : "cached"
     const enforcePermissions = opts.enforcePermissions !== false
@@ -166,22 +170,10 @@ export default Plugin.define({
     const stateRegistration = await anyCtx.mcp.transform((editor: any) => {
       for (const [name, config] of editor.list()) {
         if (typeof name === "string" && config && canVerify(config)) {
+          // Todo arranca desactivado: el plugin habilita un lote, lo comprueba
+          // y vuelve a desactivar los sanos antes de pasar al siguiente.
+          if (!configs.has(name)) disabled[name] = true
           configs.set(name, config as McpServerConfig)
-        }
-      }
-      // Aplicar el estado cacheado ANTES del primer reload de OpenCode para
-      // que los MCP sanos nunca lleguen a arrancar en el arranque.
-      const cacheFresh =
-        verify === "cached" &&
-        lazyFromCache &&
-        healthStore != null &&
-        Date.now() - healthStore.at < healthTtlMs
-      if (cacheFresh) {
-        for (const [name, config] of configs) {
-          const cached = healthStore?.results?.[name]
-          if (cached?.ok && cached.hash === hash(config) && catalog[name]?.tools?.length) {
-            disabled[name] = true
-          }
         }
       }
       for (const [name, value] of Object.entries(disabled)) {
@@ -257,6 +249,84 @@ export default Plugin.define({
       return { healthy, healthResults }
     }
 
+    /** Espera a que ningún servidor del lote siga en `pending`. */
+    const waitForStagedStatuses = async (names: string[]): Promise<Map<string, string>> => {
+      const deadline = Date.now() + coldStartBatchTimeoutMs
+      while (true) {
+        const listed = await anyCtx.mcp.list()
+        const byName = new Map<string, string>(
+          (listed?.data ?? []).map((server: any) => [String(server.name), String(server.status)]),
+        )
+        const pending = names.filter((name) => byName.get(name) === "pending")
+        if (pending.length === 0) return byName
+        if (Date.now() >= deadline) {
+          throw new Error(`timeout esperando estados: ${pending.join(", ")}`)
+        }
+        await sleep(100)
+      }
+    }
+
+    /** Carga los MCP de uno en un lote configurable, comprueba cada lote y
+     *  desactiva los sanos antes de habilitar el siguiente. Los fallidos se
+     *  dejan conectados bajo la gestión normal de OpenCode. */
+    const runStagedHealthCheck = async (names: string[]): Promise<{
+      healthy: Set<string>
+      healthResults: Record<string, HealthEntry>
+    }> => {
+      const healthy = new Set<string>()
+      const healthResults: Record<string, HealthEntry> = {}
+      for (let cursor = 0; cursor < names.length; cursor += coldStartBatchSize) {
+        const batch = names.slice(cursor, cursor + coldStartBatchSize)
+        for (const name of batch) disabled[name] = false
+        await anyCtx.mcp.reload()
+
+        let statuses = new Map<string, string>()
+        try {
+          statuses = await waitForStagedStatuses(batch)
+        } catch (error) {
+          console.error(`[lazy-mcp] no se pudo confirmar el estado del lote ${batch.join(", ")}`, error)
+        }
+
+        for (const name of batch) {
+          const config = configs.get(name)!
+          const status = statuses.get(name)
+          if (status === "failed" || status === "needs_auth") {
+            console.error(`[lazy-mcp] health check falló para ${name}: ${status}`)
+            delete catalog[name]
+            healthResults[name] = { ok: false, hash: hash(config) }
+            continue
+          }
+          const probe = makeClient(name, config, sharedBroker, maxConcurrentCalls, maxQueuedCalls)
+          try {
+            await probe.initialize()
+            const tools = await probe.listTools()
+            catalog[name] = {
+              config,
+              tools: tools.map((tool: any) => ({
+                name: String(tool.name),
+                description: tool.description,
+                inputSchema: tool.inputSchema,
+              })),
+            }
+            healthy.add(name)
+            healthResults[name] = { ok: true, hash: hash(config) }
+          } catch (error) {
+            console.error(
+              `[lazy-mcp] health check falló para ${name}: se deja bajo gestión normal de OpenCode`,
+              error,
+            )
+            delete catalog[name]
+            healthResults[name] = { ok: false, hash: hash(config) }
+          } finally {
+            probe.close()
+          }
+          if (healthy.has(name)) disabled[name] = true
+        }
+        await anyCtx.mcp.reload()
+      }
+      return { healthy, healthResults }
+    }
+
     const initialize = async (): Promise<void> => {
       if (initialized) return
       await anyCtx.mcp.reload()
@@ -267,7 +337,28 @@ export default Plugin.define({
         ? opts.servers.filter((name) => configs.has(name))
         : [...configs.keys()]
 
-      const { healthy, healthResults } = await runHealthCheck(managed)
+      // Descarta entradas de sesiones anteriores cuyo servidor ya no está en
+      // la config (p. ej. gh_grep, inyectado por otro plugin): no son
+      // gestionables y antes se propagaban como fallidos para siempre.
+      for (const name of Object.keys(catalog)) {
+        if (!configs.has(name)) delete catalog[name]
+      }
+      if (healthStore?.results) {
+        for (const name of Object.keys(healthStore.results)) {
+          if (!configs.has(name)) delete healthStore.results[name]
+        }
+      }
+
+      // Con caché fresca se reutiliza la salud guardada (opción explícita);
+      // por defecto el arranque siempre es por lotes y se comprueba en vivo.
+      const cacheFresh =
+        verify === "cached" &&
+        lazyFromCache &&
+        healthStore != null &&
+        Date.now() - healthStore.at < healthTtlMs
+      const { healthy, healthResults } = cacheFresh
+        ? await runHealthCheck(managed)
+        : await runStagedHealthCheck(managed)
 
       stats.healthy = [...healthy]
       stats.failed = managed.filter((name) => !healthy.has(name))
@@ -446,10 +537,12 @@ export default Plugin.define({
               if (typeof name !== "string" || !config || !canVerify(config)) continue
               const existing = configs.get(name)
               if (!existing) {
+                disabled[name] = true
                 configs.set(name, config as McpServerConfig)
                 toVerify.push(name)
                 changed = true
               } else if (hash(existing) !== hash(config as McpServerConfig)) {
+                disabled[name] = true
                 configs.set(name, config as McpServerConfig)
                 toVerify.push(name)
                 changed = true
@@ -472,7 +565,7 @@ export default Plugin.define({
           })
           if (!changed) return
           if (toVerify.length > 0) {
-            const { healthy, healthResults } = await runHealthCheck(toVerify)
+            const { healthy, healthResults } = await runStagedHealthCheck(toVerify)
             for (const name of healthy) disabled[name] = true
             healthStore = {
               at: Date.now(),

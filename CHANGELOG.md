@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Added
+- Cold start loads MCPs in configurable batches (`coldStartBatchSize`, default 2, and `coldStartBatchTimeoutMs`, default 30000): each batch is enabled, checked, and healthy servers are disabled before the next one. Failed servers stay connected under OpenCode's normal management.
+- `lazyFromCache` is now opt-in (default `false`); the previous cache fast path is enabled explicitly with `lazyFromCache: true`.
+
+### Fixed
+- The doctor sends the OAuth `Authorization` header from OpenCode's credential store, so authenticated remote MCPs no longer report a false 401.
+- Stale `catalog`/`health` entries for MCPs absent from the current config (e.g. `gh_grep` injected by another plugin) are discarded.
+
 ## [0.1.15] - 2026-12-02
 
 ### Fixed

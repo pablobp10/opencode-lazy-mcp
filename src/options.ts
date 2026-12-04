@@ -3,6 +3,8 @@ export type LazyMcpOptions = {
   servers?: string[]
   idleTimeoutMs?: number
   healthConcurrency?: number
+  coldStartBatchSize?: number
+  coldStartBatchTimeoutMs?: number
   verify?: "always" | "cached"
   healthTtlMs?: number
   enforcePermissions?: boolean
@@ -29,7 +31,8 @@ export type LazyMcpOptions = {
 }
 
 export const OPTION_KEYS = [
-  "servers", "idleTimeoutMs", "healthConcurrency", "verify", "healthTtlMs",
+  "servers", "idleTimeoutMs", "healthConcurrency", "coldStartBatchSize",
+  "coldStartBatchTimeoutMs", "verify", "healthTtlMs",
   "enforcePermissions", "sharedBroker", "maxConcurrentCalls", "maxQueuedCalls",
   "lazyFromCache", "toolInclude", "toolExclude", "serverTools", "maxLifetimeMs",
   "callTimeoutMs", "maxRetries", "retryBackoffMs", "parkAfterFailures",
@@ -99,13 +102,15 @@ export const parseOptions = (raw: unknown): LazyMcpOptions => {
     servers: stringArray("servers", raw.servers),
     idleTimeoutMs: number("idleTimeoutMs", raw.idleTimeoutMs, 300_000),
     healthConcurrency: number("healthConcurrency", raw.healthConcurrency, 16),
+    coldStartBatchSize: number("coldStartBatchSize", raw.coldStartBatchSize, 2),
+    coldStartBatchTimeoutMs: number("coldStartBatchTimeoutMs", raw.coldStartBatchTimeoutMs, 30_000),
     verify: (verify as LazyMcpOptions["verify"]) ?? "cached",
     healthTtlMs: number("healthTtlMs", raw.healthTtlMs, 86_400_000),
     enforcePermissions: bool("enforcePermissions", raw.enforcePermissions, true),
     sharedBroker: bool("sharedBroker", raw.sharedBroker, true),
     maxConcurrentCalls: number("maxConcurrentCalls", raw.maxConcurrentCalls, 4),
     maxQueuedCalls: number("maxQueuedCalls", raw.maxQueuedCalls, 16),
-    lazyFromCache: bool("lazyFromCache", raw.lazyFromCache, true),
+    lazyFromCache: bool("lazyFromCache", raw.lazyFromCache, false),
     toolInclude: stringArray("toolInclude", raw.toolInclude),
     toolExclude: stringArray("toolExclude", raw.toolExclude),
     serverTools,

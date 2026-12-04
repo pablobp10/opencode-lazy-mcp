@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { StdioMcpClient, type McpClient, type McpServerConfig } from "./mcp-client.ts"
 import { HttpMcpClient } from "./http-client.ts"
+import { authorizationHeaderForServer } from "./auth-store.ts"
 import { permToken, shouldExposeTool } from "./index.ts"
 import { parseOptions, type LazyMcpOptions } from "./options.ts"
 
@@ -70,6 +71,9 @@ const mcpServers = (config: any): Record<string, McpServerConfig> => {
 const canVerify = (config: McpServerConfig): boolean =>
   config.type === "local" || config.oauth === false || config.oauth == null
 
+const hasAuthorizationHeader = (headers?: Record<string, string>): boolean =>
+  Boolean(headers && Object.keys(headers).some((key) => key.toLowerCase() === "authorization"))
+
 const makeClient = (config: McpServerConfig): McpClient =>
   config.type === "remote" ? new HttpMcpClient(config) : new StdioMcpClient(config)
 
@@ -121,9 +125,22 @@ export const runDoctor = async (argv: string[] = process.argv.slice(2)): Promise
       result.warnings.push(`${name}: servidor remoto con OAuth, se deja a OpenCode`)
       continue
     }
+    let effectiveConfig = serverConfig
+    if (serverConfig.type === "remote" && !hasAuthorizationHeader(serverConfig.headers)) {
+      const authorization = authorizationHeaderForServer(name)
+      if (authorization) {
+        effectiveConfig = {
+          ...serverConfig,
+          headers: { ...(serverConfig.headers ?? {}), Authorization: authorization },
+        }
+      } else {
+        result.warnings.push(`${name}: no se encontró credencial OAuth vigente en el store de OpenCode`)
+      }
+    }
+
     let client: McpClient | undefined
     try {
-      client = makeClient(serverConfig)
+      client = makeClient(effectiveConfig)
       await client.initialize()
       const tools = await client.listTools()
       const exposed = tools
