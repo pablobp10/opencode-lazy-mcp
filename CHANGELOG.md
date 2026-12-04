@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.1.16] - 2026-12-04
 
 ### Added
 - Cold start loads MCPs in configurable batches (`coldStartBatchSize`, default 2, and `coldStartBatchTimeoutMs`, default 30000): each batch is enabled, checked, and healthy servers are disabled before the next one. Failed servers stay connected under OpenCode's normal management.
