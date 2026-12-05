@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.1.17] - Dec 05 2026
 
 ### Added
 - Compatibility with server-style MCP configs: `stdio`/`http`/`sse` types, `command`/`args`/`env` fields and Claude Desktop `mcpServers` sections are normalized for the doctor and the plugin.
