@@ -55,7 +55,7 @@
 | Step | 👀 Plain English | 🔧 Technical |
 |---|---|---|
 | 1 | Waits for OpenCode to register the MCPs. | The plugin loads before they exist; it polls `editor.list()` inside `ctx.mcp.transform` until configs appear (max. 60 s). |
-| 2 | Turns on each fridge, checks it works, then closes it. | **Parallel health check** (16 by default): `initialize` + `tools/list` over stdio (**local**) or Streamable HTTP (**remote** without OAuth). Only responsive servers are marked healthy. |
+| 2 | Turns on each fridge, checks it works, then closes it. | Health check with `initialize` + `tools/list` over stdio (**local**) or HTTP (**remote**, Streamable HTTP or legacy SSE, with OAuth token from OpenCode when present). Only responsive servers are marked healthy. |
 | 3 | Keeps failed fridges on and disables only healthy ones. | Servers without a successful health check are **not added to `disabled`**: OpenCode keeps managing them normally. |
 | 4 | Puts the buttons back in the usual place. | `ctx.tool.transform` registers healthy servers' tools with `options.namespace = <server>`, i.e. `tools.<server>.<tool>`. |
 | 5 | When you press a button, checks permissions and runs it. | `ctx.permission.assert` with action `<server>_<tool>`; then direct `tools/call`. If the client died, it is discarded and retried once. |
@@ -127,6 +127,7 @@ You can also use the CLI: `opencode plugin add opencode-lazy-mcp`.
 | `maxConcurrentCalls` | How many simultaneous calls per MCP. | FIFO semaphore with queue; prevents overloading slow servers. | `4` |
 | `maxQueuedCalls` | How many calls may wait in queue per MCP. | If full, the call fails fast with `MCP busy`. | `16` |
 | `lazyFromCache` | Opt-in fast path: trust a fresh health cache so cached MCPs never start. | Skips probing while health cache is fresh and tool schemas are stored. Disabled by default so every startup goes through the batched cold start. | `false` |
+| `readMcpServers` | Also manage MCPs declared in `mcpServers` (Claude Desktop style) from the config file. | Reads `opencode.json`/`.jsonc` from the project and global config, normalizes them and exposes their tools lazily even though OpenCode does not register them. | `true` |
 | `toolInclude` / `toolExclude` | Glob filters for exposed tool names, globally. | `include` wins over `exclude`; supports `*` and `?`. | none |
 | `serverTools` | Per-server tool filters. | `{ server: { include?, exclude? } }`; overrides global filters for that server. | none |
 | `maxLifetimeMs` | Recycle an MCP after this total age, even if active. | Lifetime timer closes the client and it restarts on next call. | `0` (off) |
@@ -155,6 +156,8 @@ You can also use the CLI: `opencode plugin add opencode-lazy-mcp`.
 | Robustness | That a dead process does not hang for 60 s. | `exit` marks `failure` and the call fails instantly → OK |
 | Full plugin | Permissions, status command, healthy/failed and real result. | `npm test` → 28 assertions OK |
 | Shared broker | One daemon manages MCPs across locations. | `broker.test.mjs` → `BROKER OK` |
+| Server compatibility | `stdio`/`http`/`sse` config formats, OAuth remotes and legacy SSE. | `server-compat.test.mjs` → `TODO OK` |
+| OAuth refresh | Renews an expired token and persists the rotated credential. | `oauth-refresh.test.mjs` → `OAUTH REFRESH OK` |
 | Load in OpenCode | That the host recognizes it as a plugin. | `opencode plugin list` → `opencode-lazy-mcp  0.1.7  opencode-lazy-mcp` |
 
 The test uses a simulated `ctx` (`mcp`, `tool`, `storage`) and a real stdio MCP server, so it does not depend on network or loaded models.
@@ -165,7 +168,7 @@ The test uses a simulated `ctx` (`mcp`, `tool`, `storage`) and a real stdio MCP 
 
 | 👀 Plain English | 🔧 Technical |
 |---|---|
-| Remote MCPs with OAuth are out of scope. | `local` (stdio) and `remote` (Streamable HTTP without OAuth, like `gh_grep`) are managed. A remote with OAuth is left to OpenCode because the plugin does not perform the authorization flow. |
+| OAuth refresh needs a refresh token and a token endpoint. | `local` (stdio) and `remote` (Streamable HTTP and legacy SSE) are managed. For OAuth remotes the plugin reads OpenCode's credential store, renews an expired access token via `grant_type=refresh_token` and writes the rotated credential back. It does not perform the interactive authorization flow: if the refresh token is revoked or the server requires a client secret/DPoP, re-authorize in OpenCode. `mcpServers` configs (`stdio`/`http`/`sse`, `command`/`args`/`env`) are normalized by the doctor and, with `readMcpServers`, exposed live by the plugin too. |
 | Startup takes a few seconds; with many MCPs it is deliberately staggered. | Cold start loads `coldStartBatchSize` MCPs at a time (2 by default), checks each batch and disables healthy ones before continuing. The old cache fast path is opt-in with `lazyFromCache: true`. |
 | An `npx` server leaves orphan processes. | The stdio client launches the process in its own group and kills the whole group (`SIGTERM`, then `SIGKILL`). |
 | A very old server might not be understood. | Handshake negotiates `protocolVersion: 2025-11-25`. |

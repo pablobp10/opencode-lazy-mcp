@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Added
+- Compatibility with server-style MCP configs: `stdio`/`http`/`sse` types, `command`/`args`/`env` fields and Claude Desktop `mcpServers` sections are normalized for the doctor and the plugin.
+- The plugin now manages OAuth remote MCPs by reading the current token from OpenCode's credential store, and supports legacy SSE transport (event `endpoint` plus POST to that URL) for local, remote, broker and doctor clients.
+- Expired OAuth access tokens are renewed with `grant_type=refresh_token` using the stored refresh token; the rotated credential is written back to OpenCode's credential store.
+- `readMcpServers` (default `true`) makes the plugin read `mcpServers` from the project/global config file and expose those tools lazily, even though OpenCode does not register them.
+
+### Fixed
+- The 5-second config sync no longer drops file-sourced `mcpServers` that OpenCode does not list, and servers added at runtime are now included by the tool registration transform.
+
 ## [0.1.16] - 2026-12-04
 
 ### Added

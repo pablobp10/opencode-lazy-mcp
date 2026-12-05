@@ -12,6 +12,7 @@ export type LazyMcpOptions = {
   maxConcurrentCalls?: number
   maxQueuedCalls?: number
   lazyFromCache?: boolean
+  readMcpServers?: boolean
   toolInclude?: string[]
   toolExclude?: string[]
   serverTools?: Record<string, { include?: string[]; exclude?: string[] }>
@@ -34,7 +35,7 @@ export const OPTION_KEYS = [
   "servers", "idleTimeoutMs", "healthConcurrency", "coldStartBatchSize",
   "coldStartBatchTimeoutMs", "verify", "healthTtlMs",
   "enforcePermissions", "sharedBroker", "maxConcurrentCalls", "maxQueuedCalls",
-  "lazyFromCache", "toolInclude", "toolExclude", "serverTools", "maxLifetimeMs",
+  "lazyFromCache", "readMcpServers", "toolInclude", "toolExclude", "serverTools", "maxLifetimeMs",
   "callTimeoutMs", "maxRetries", "retryBackoffMs", "parkAfterFailures",
   "parkedRetryMs", "sanitizeResults", "statusCommand", "statusCommandName",
   "permissionResource", "permissionSave", "permissionMetadata",
@@ -111,6 +112,7 @@ export const parseOptions = (raw: unknown): LazyMcpOptions => {
     maxConcurrentCalls: number("maxConcurrentCalls", raw.maxConcurrentCalls, 4),
     maxQueuedCalls: number("maxQueuedCalls", raw.maxQueuedCalls, 16),
     lazyFromCache: bool("lazyFromCache", raw.lazyFromCache, false),
+    readMcpServers: bool("readMcpServers", raw.readMcpServers, true),
     toolInclude: stringArray("toolInclude", raw.toolInclude),
     toolExclude: stringArray("toolExclude", raw.toolExclude),
     serverTools,

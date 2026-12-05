@@ -68,6 +68,10 @@
       "type": "boolean",
       "default": false
     },
+    "readMcpServers": {
+      "type": "boolean",
+      "default": true
+    },
     "toolInclude": {
       "type": "array",
       "items": {

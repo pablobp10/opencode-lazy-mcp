@@ -6,8 +6,12 @@ import {
   type McpServerConfig,
 } from "./mcp-client.ts"
 import { HttpMcpClient } from "./http-client.ts"
+import { LegacySseMcpClient } from "./sse-client.ts"
 import { BrokerMcpClient } from "./broker-client.ts"
 import { LimitedMcpClient } from "./concurrency.ts"
+import { normalizeServerConfig } from "./normalize.ts"
+import { fileMcpServers } from "./config-file.ts"
+import { withAuthorizationHeader } from "./auth-store.ts"
 import { parseOptions, type LazyMcpOptions } from "./options.ts"
 
 /**
@@ -33,27 +37,27 @@ type Catalog = Record<string, CachedServer>
 type HealthEntry = { ok: boolean; hash: string }
 type HealthStore = { at: number; results: Record<string, HealthEntry> }
 
-const makeClient = (
+const makeClient = async (
   server: string,
   config: McpServerConfig,
   sharedBroker: boolean,
   maxConcurrentCalls: number,
   maxQueuedCalls: number,
-): McpClient => {
+): Promise<McpClient> => {
+  const effective = config.type === "remote" ? await withAuthorizationHeader(server, config) : config
   if (sharedBroker) {
-    return new BrokerMcpClient(server, config, maxConcurrentCalls, maxQueuedCalls)
+    return new BrokerMcpClient(server, effective, maxConcurrentCalls, maxQueuedCalls)
   }
   const direct =
-    config.type === "remote"
-      ? new HttpMcpClient(config)
-      : new StdioMcpClient(config)
+    effective.type === "remote"
+      ? effective.transport === "sse"
+        ? new LegacySseMcpClient(effective)
+        : new HttpMcpClient(effective)
+      : new StdioMcpClient(effective)
   return new LimitedMcpClient(direct, maxConcurrentCalls, maxQueuedCalls)
 }
 
 const hash = (config: McpServerConfig): string => JSON.stringify(config)
-const canVerify = (config: McpServerConfig): boolean => {
-  return config.type === "local" || config.oauth === false || config.oauth == null
-}
 
 /** Coincidencia exacta o glob simple (*, ?).
  * include gana sobre exclude cuando ambas listas aplican.
@@ -153,6 +157,8 @@ export default Plugin.define({
     const parkedUntil: Record<string, number> = {}
     const disabled: Record<string, boolean> = {}
     const configs = new Map<string, McpServerConfig>()
+    const fileOnly = new Set<string>()
+    const directory = String(anyCtx.location?.directory ?? process.cwd())
     const stats = {
       startedAt: Date.now(),
       calls: {} as Record<string, number>,
@@ -169,12 +175,13 @@ export default Plugin.define({
 
     const stateRegistration = await anyCtx.mcp.transform((editor: any) => {
       for (const [name, config] of editor.list()) {
-        if (typeof name === "string" && config && canVerify(config)) {
-          // Todo arranca desactivado: el plugin habilita un lote, lo comprueba
-          // y vuelve a desactivar los sanos antes de pasar al siguiente.
-          if (!configs.has(name)) disabled[name] = true
-          configs.set(name, config as McpServerConfig)
-        }
+        if (typeof name !== "string") continue
+        const normalized = normalizeServerConfig(config)
+        if (!normalized) continue
+        // Todo arranca desactivado: el plugin habilita un lote, lo comprueba
+        // y vuelve a desactivar los sanos antes de pasar al siguiente.
+        if (!configs.has(name)) disabled[name] = true
+        configs.set(name, normalized)
       }
       for (const [name, value] of Object.entries(disabled)) {
         if (editor.get(name)) {
@@ -217,7 +224,7 @@ export default Plugin.define({
             healthResults[name] = cachedHealth
             continue
           }
-          const probe = makeClient(name, config, sharedBroker, maxConcurrentCalls, maxQueuedCalls)
+          const probe = await makeClient(name, config, sharedBroker, maxConcurrentCalls, maxQueuedCalls)
           try {
             await probe.initialize()
             const tools = await probe.listTools()
@@ -296,7 +303,7 @@ export default Plugin.define({
             healthResults[name] = { ok: false, hash: hash(config) }
             continue
           }
-          const probe = makeClient(name, config, sharedBroker, maxConcurrentCalls, maxQueuedCalls)
+          const probe = await makeClient(name, config, sharedBroker, maxConcurrentCalls, maxQueuedCalls)
           try {
             await probe.initialize()
             const tools = await probe.listTools()
@@ -330,6 +337,14 @@ export default Plugin.define({
     const initialize = async (): Promise<void> => {
       if (initialized) return
       await anyCtx.mcp.reload()
+      if (opts.readMcpServers !== false) {
+        for (const [name, config] of Object.entries(fileMcpServers(directory))) {
+          if (configs.has(name)) continue
+          disabled[name] = true
+          configs.set(name, config)
+          fileOnly.add(name)
+        }
+      }
       if (configs.size === 0) return
       initialized = true
 
@@ -404,7 +419,7 @@ export default Plugin.define({
         let client = clients.get(server)
         if (!client || !client.alive) {
           closeClient(server)
-          client = makeClient(
+          client = await makeClient(
             server,
             catalog[server].config,
             sharedBroker,
@@ -431,7 +446,7 @@ export default Plugin.define({
 
       toolRegistration = await anyCtx.tool.transform((editor: any) => {
         for (const [server, entry] of Object.entries(catalog)) {
-          if (!healthy.has(server)) continue
+          if (disabled[server] !== true) continue
           for (const tool of entry.tools) {
             if (!shouldExposeTool(server, tool.name, opts.toolInclude, opts.toolExclude, opts.serverTools)) continue
             editor.add({
@@ -532,24 +547,53 @@ export default Plugin.define({
         try {
           let changed = false
           const toVerify: string[] = []
+          const fileServers = opts.readMcpServers !== false ? fileMcpServers(directory) : {}
+          for (const [name, config] of Object.entries(fileServers)) {
+            const existing = configs.get(name)
+            if (!existing) {
+              disabled[name] = true
+              configs.set(name, config)
+              fileOnly.add(name)
+              toVerify.push(name)
+              changed = true
+            } else if (fileOnly.has(name) && hash(existing) !== hash(config)) {
+              disabled[name] = true
+              configs.set(name, config)
+              toVerify.push(name)
+              changed = true
+            }
+          }
+          for (const name of [...fileOnly]) {
+            if (fileServers[name]) continue
+            fileOnly.delete(name)
+            configs.delete(name)
+            delete catalog[name]
+            closeClient(name)
+            disabled[name] = false
+            stats.healthy = stats.healthy.filter((entry) => entry !== name)
+            stats.failed = stats.failed.filter((entry) => entry !== name)
+            changed = true
+          }
           await anyCtx.mcp.transform((editor: any) => {
             for (const [name, config] of editor.list()) {
-              if (typeof name !== "string" || !config || !canVerify(config)) continue
+              if (typeof name !== "string") continue
+              const normalized = normalizeServerConfig(config)
+              if (!normalized) continue
               const existing = configs.get(name)
               if (!existing) {
                 disabled[name] = true
-                configs.set(name, config as McpServerConfig)
+                configs.set(name, normalized)
                 toVerify.push(name)
                 changed = true
-              } else if (hash(existing) !== hash(config as McpServerConfig)) {
+              } else if (hash(existing) !== hash(normalized)) {
                 disabled[name] = true
-                configs.set(name, config as McpServerConfig)
+                configs.set(name, normalized)
                 toVerify.push(name)
                 changed = true
               }
             }
             for (const name of [...configs.keys()]) {
-              if (!editor.get(name)) {
+              if (!editor.get(name) && !fileServers[name]) {
                 configs.delete(name)
                 delete catalog[name]
                 changed = true

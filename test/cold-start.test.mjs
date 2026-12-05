@@ -104,6 +104,7 @@ const harness = ({ names, options, stored = new Map() }) => {
       verify: "always",
       coldStartBatchSize: 2,
       coldStartBatchTimeoutMs: 2000,
+      readMcpServers: false,
     },
   })
   const cleanup = await plugin.setup(h.ctx)
@@ -128,6 +129,7 @@ const harness = ({ names, options, stored = new Map() }) => {
       verify: "cached",
       coldStartBatchSize: 2,
       coldStartBatchTimeoutMs: 2000,
+      readMcpServers: false,
     },
   })
   for (const name of ["s1", "s2", "s3"]) {
@@ -162,6 +164,7 @@ const harness = ({ names, options, stored = new Map() }) => {
       lazyFromCache: true,
       coldStartBatchSize: 2,
       coldStartBatchTimeoutMs: 2000,
+      readMcpServers: false,
     },
   })
   for (const name of ["s1", "s2", "s3"]) {

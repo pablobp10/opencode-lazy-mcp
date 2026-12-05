@@ -14,6 +14,8 @@ export type RemoteServerConfig = {
   url: string
   headers?: Record<string, string>
   oauth?: boolean | Record<string, unknown>
+  /** Transporte SSE legacy (evento `endpoint` + POST a esa URL). */
+  transport?: "sse"
 }
 
 export type McpServerConfig = LocalServerConfig | RemoteServerConfig

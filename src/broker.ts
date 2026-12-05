@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { StdioMcpClient } from "./mcp-client.ts"
 import { HttpMcpClient } from "./http-client.ts"
+import { LegacySseMcpClient } from "./sse-client.ts"
 import { Semaphore } from "./concurrency.ts"
 import type { McpClient, McpServerConfig } from "./mcp-client.ts"
 
@@ -45,8 +46,12 @@ const hash = (config: McpServerConfig): string => JSON.stringify(config)
 const keyFor = (server: string, config: McpServerConfig): string =>
   `${server}\u0000${hash(config)}`
 
-const makeClient = (config: McpServerConfig): McpClient =>
-  config.type === "remote" ? new HttpMcpClient(config) : new StdioMcpClient(config)
+const makeClient = (config: McpServerConfig): McpClient => {
+  if (config.type === "remote") {
+    return config.transport === "sse" ? new LegacySseMcpClient(config) : new HttpMcpClient(config)
+  }
+  return new StdioMcpClient(config)
+}
 
 const withLock = async <T>(entry: ProcessEntry, fn: () => Promise<T>): Promise<T> => {
   const previous = entry.lock

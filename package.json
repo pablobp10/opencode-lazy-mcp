@@ -24,7 +24,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --experimental-strip-types test/plugin.test.mjs && node --experimental-strip-types test/http-client.test.mjs && node --experimental-strip-types test/broker.test.mjs && node --experimental-strip-types test/broker-stale-lock.test.mjs && node --experimental-strip-types test/concurrency.test.mjs && node --experimental-strip-types test/options.test.mjs && node --experimental-strip-types test/doctor.test.mjs",
+    "test": "node --experimental-strip-types test/plugin.test.mjs && node --experimental-strip-types test/http-client.test.mjs && node --experimental-strip-types test/broker.test.mjs && node --experimental-strip-types test/broker-stale-lock.test.mjs && node --experimental-strip-types test/concurrency.test.mjs && node --experimental-strip-types test/options.test.mjs && node --experimental-strip-types test/doctor.test.mjs && node --experimental-strip-types test/cold-start.test.mjs && node --experimental-strip-types test/server-compat.test.mjs && node --experimental-strip-types test/oauth-refresh.test.mjs",
     "prepublishOnly": "npm run build"
   },
   "files": [

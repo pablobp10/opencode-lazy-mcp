@@ -3,6 +3,8 @@ import { existsSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { StdioMcpClient, type McpClient, type McpServerConfig } from "./mcp-client.ts"
 import { HttpMcpClient } from "./http-client.ts"
+import { LegacySseMcpClient } from "./sse-client.ts"
+import { normalizeServerMap } from "./normalize.ts"
 import { authorizationHeaderForServer } from "./auth-store.ts"
 import { permToken, shouldExposeTool } from "./index.ts"
 import { parseOptions, type LazyMcpOptions } from "./options.ts"
@@ -63,19 +65,18 @@ const pluginOptions = (config: any): unknown => {
   return null
 }
 
-const mcpServers = (config: any): Record<string, McpServerConfig> => {
-  const raw = config?.mcp?.servers ?? config?.mcpServers ?? {}
-  return raw && typeof raw === "object" ? (raw as Record<string, McpServerConfig>) : {}
-}
-
-const canVerify = (config: McpServerConfig): boolean =>
-  config.type === "local" || config.oauth === false || config.oauth == null
+const mcpServers = (config: any): Record<string, McpServerConfig> =>
+  normalizeServerMap(config?.mcp?.servers ?? config?.mcpServers ?? {})
 
 const hasAuthorizationHeader = (headers?: Record<string, string>): boolean =>
   Boolean(headers && Object.keys(headers).some((key) => key.toLowerCase() === "authorization"))
 
-const makeClient = (config: McpServerConfig): McpClient =>
-  config.type === "remote" ? new HttpMcpClient(config) : new StdioMcpClient(config)
+const makeClient = (config: McpServerConfig): McpClient => {
+  if (config.type === "remote") {
+    return config.transport === "sse" ? new LegacySseMcpClient(config) : new HttpMcpClient(config)
+  }
+  return new StdioMcpClient(config)
+}
 
 export const runDoctor = async (argv: string[] = process.argv.slice(2)): Promise<DoctorResult> => {
   const flags = new Set(argv.filter((a) => a.startsWith("--")))
@@ -121,13 +122,13 @@ export const runDoctor = async (argv: string[] = process.argv.slice(2)): Promise
 
   for (const name of names) {
     const serverConfig = allServers[name]
-    if (!serverConfig || !canVerify(serverConfig)) {
-      result.warnings.push(`${name}: servidor remoto con OAuth, se deja a OpenCode`)
+    if (!serverConfig) {
+      result.warnings.push(`${name}: configuración de MCP no reconocida`)
       continue
     }
     let effectiveConfig = serverConfig
     if (serverConfig.type === "remote" && !hasAuthorizationHeader(serverConfig.headers)) {
-      const authorization = authorizationHeaderForServer(name)
+      const authorization = await authorizationHeaderForServer(name)
       if (authorization) {
         effectiveConfig = {
           ...serverConfig,
