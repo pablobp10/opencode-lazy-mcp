@@ -590,6 +590,10 @@ export default Plugin.define({
                 configs.set(name, normalized)
                 toVerify.push(name)
                 changed = true
+              } else if (disabled[name] !== false && (config as any)?.disabled !== true) {
+                // MCP inyectado/rehabilitado por otro plugin: volver a desactivarlo.
+                disabled[name] = true
+                changed = true
               }
             }
             for (const name of [...configs.keys()]) {
