@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here.
 
+## [0.1.18] - <PII type="DATE" id="43"/>
+
+### Fixed
+- The config sync re-disables manageable MCPs that are re-enabled or injected by other plugins (including remote builtins like `gh_grep`) when they appear in `mcp.transform`.
+
 ## [0.1.17] - Dec 05 2026
 
 ### Added
