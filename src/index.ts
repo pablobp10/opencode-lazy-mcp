@@ -328,6 +328,7 @@ export default Plugin.define({
             probe.close()
           }
           if (healthy.has(name)) disabled[name] = true
+          else disabled[name] = false
         }
         await anyCtx.mcp.reload()
       }
@@ -383,6 +384,9 @@ export default Plugin.define({
       await ctx.storage.set("health", healthStore as any)
 
       for (const name of healthy) disabled[name] = true
+      for (const name of managed) {
+        if (!healthy.has(name)) disabled[name] = false
+      }
       await anyCtx.mcp.reload()
 
       const refreshSchemas = async (server: string, client: McpClient) => {
@@ -615,6 +619,9 @@ export default Plugin.define({
           if (toVerify.length > 0) {
             const { healthy, healthResults } = await runStagedHealthCheck(toVerify)
             for (const name of healthy) disabled[name] = true
+            for (const name of toVerify) {
+              if (!healthy.has(name)) disabled[name] = false
+            }
             healthStore = {
               at: Date.now(),
               results: { ...(healthStore?.results ?? {}), ...healthResults },

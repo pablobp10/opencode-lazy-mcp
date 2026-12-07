@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here.
 
+## [0.1.19] - 2026-12-07
+
+### Fixed
+- Any health-check failure now leaves the MCP enabled so OpenCode can surface the real error: the fast-path cache route, the 5-second sync and per-batch handling explicitly re-enable non-healthy servers.
+
 ## [0.1.18] - <PII type="DATE" id="43"/>
 
 ### Fixed
