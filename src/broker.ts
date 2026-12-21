@@ -7,13 +7,23 @@ import { HttpMcpClient } from "./http-client.ts"
 import { LegacySseMcpClient } from "./sse-client.ts"
 import { Semaphore } from "./concurrency.ts"
 import type { McpClient, McpServerConfig } from "./mcp-client.ts"
+import { MCP_TIMEOUT_CODE } from "./mcp-client.ts"
+
+class BrokerTimeoutError extends Error {
+  readonly code = MCP_TIMEOUT_CODE
+  constructor(server: string, op: string, toolName: string, timeoutMs: number, remote = false) {
+    const label = op === "callTool" && toolName ? `${server}/${toolName}` : `${server}/${op}`
+    const suffix = remote ? "; remote operation may still be running" : ""
+    super(`MCP ${label} timed out after ${timeoutMs}ms${suffix}`)
+  }
+}
 
 export const brokerSocketPath = (): string => {
   const base =
     process.env.XDG_RUNTIME_DIR ||
     path.join(os.homedir(), ".local", "share", "opencode-lazy-mcp")
   fs.mkdirSync(base, { recursive: true })
-  return path.join(base, "broker.sock")
+  return path.join(base, "broker-v2.sock")
 }
 
 const lockPath = () => brokerSocketPath() + ".lock"
@@ -33,6 +43,7 @@ type ProcessEntry = {
   inFlight: number
   lock: Promise<void>
   timer: ReturnType<typeof setTimeout> | null
+  retired: boolean
 }
 
 const processes = new Map<string, ProcessEntry>()
@@ -106,14 +117,24 @@ const getEntry = (server: string, config: McpServerConfig, maxConcurrent: number
     inFlight: 0,
     lock: Promise.resolve(),
     timer: null,
+    retired: false,
   }
   processes.set(key, entry)
   return entry
 }
 
-const ensureInitialized = async (entry: ProcessEntry): Promise<void> => {
+const retireEntry = (entry: ProcessEntry): void => {
+  entry.retired = true
+  if (processes.get(entry.key) === entry) processes.delete(entry.key)
+  if (entry.timer) {
+    clearTimeout(entry.timer)
+    entry.timer = null
+  }
+}
+
+const ensureInitialized = async (entry: ProcessEntry, signal?: AbortSignal): Promise<void> => {
   if (entry.initialized) return
-  await entry.client.initialize()
+  await entry.client.initialize({ signal })
   entry.initialized = true
 }
 
@@ -125,69 +146,128 @@ const handleRequest = async (socket: net.Socket, request: any): Promise<void> =>
     if (!server || !config) throw new Error("solicitud MCP inválida")
     const maxConcurrent = Math.max(1, Number(request?.maxConcurrent ?? 4))
     const maxQueued = Math.max(0, Number(request?.maxQueued ?? 16))
-    const entry = getEntry(server, config, maxConcurrent, maxQueued)
     const op = String(request?.op ?? "")
+    const toolName = String(request?.params?.name ?? "")
+    const rawTimeout = Number(request?.timeoutMs ?? 0)
+    const timeoutMs = Number.isFinite(rawTimeout)
+      ? Math.min(Math.max(0, Math.floor(rawTimeout)), 2_147_483_647)
+      : 0
     const idleMs = Math.max(1000, Number(request?.idleMs ?? 300_000))
     let result: any
     let toolsChanged = false
-    const releaseSemaphore = await entry.semaphore.acquire()
-    try {
-      await withLock(entry, async () => {
-        await ensureInitialized(entry)
-        if (op === "initialize") {
-          result = { ok: true }
-        } else if (op === "listTools") {
-          const tools = await entry.client.listTools()
-          entry.lastTools = tools
-          await sleep(50)
-          toolsChanged = entry.client.toolsChanged
-          result = { tools, toolsChanged }
-        } else if (op === "callTool") {
-          const toolResult = await entry.client.callTool(
-            String(request?.params?.name ?? ""),
-            request?.params?.arguments,
-          )
-          await sleep(100)
-          toolsChanged = entry.client.toolsChanged
-          result = { result: toolResult, toolsChanged }
-        } else if (op === "consumeToolsChanged") {
-          await ensureInitialized(entry)
-          toolsChanged = entry.client.consumeToolsChanged()
-          result = { toolsChanged }
-        } else if (op === "close") {
-          entry.client.close()
-          processes.delete(entry.key)
-          result = { ok: true }
-          return
-        } else if (op === "status") {
-          result = { ok: true }
-        } else {
-          throw new Error(`operación MCP desconocida: ${op}`)
-        }
-        entry.toolsChanged = toolsChanged
-        resetIdle(entry, idleMs)
-      })
-      socket.write(JSON.stringify({ id, result, toolsChanged }) + "\n")
-      if (toolsChanged) {
-        const notice = JSON.stringify({
-          type: "notification",
-          server,
-          method: "notifications/tools/list_changed",
+    let complete = false
+    while (!complete) {
+      const entry = getEntry(server, config, maxConcurrent, maxQueued)
+      const releaseSemaphore = await entry.semaphore.acquire()
+      try {
+        const stale = await withLock(entry, async (): Promise<boolean> => {
+          if (entry.retired) return true
+          const runOp = async (
+            signal: AbortSignal,
+          ): Promise<{ settleMs: number; skipFinalize?: boolean }> => {
+            await ensureInitialized(entry, signal)
+            if (op === "initialize") {
+              result = { ok: true }
+              return { settleMs: 0 }
+            } else if (op === "listTools") {
+              const tools = await entry.client.listTools({ signal })
+              entry.lastTools = tools
+              result = { tools, toolsChanged: false }
+              return { settleMs: 50 }
+            } else if (op === "callTool") {
+              const toolResult = await entry.client.callTool(
+                toolName,
+                request?.params?.arguments,
+                { signal },
+              )
+              result = { result: toolResult, toolsChanged: false }
+              return { settleMs: 100 }
+            } else if (op === "consumeToolsChanged") {
+              await ensureInitialized(entry, signal)
+              toolsChanged = entry.client.consumeToolsChanged()
+              result = { toolsChanged }
+              return { settleMs: 0 }
+            } else if (op === "close") {
+              entry.client.close()
+              processes.delete(entry.key)
+              result = { ok: true }
+              return { settleMs: 0, skipFinalize: true }
+            } else if (op === "status") {
+              result = { ok: true }
+              return { settleMs: 0 }
+            } else {
+              throw new Error(`operación MCP desconocida: ${op}`)
+            }
+          }
+          // El timeout cubre solo la operación MCP; la espera para recibir
+          // notificaciones de tools/list_changed ocurre después de parar el reloj.
+          const controller = new AbortController()
+          let timer: ReturnType<typeof setTimeout> | null = null
+          let timedOut = false
+          if (timeoutMs > 0) {
+            timer = setTimeout(() => {
+              timedOut = true
+              controller.abort()
+            }, timeoutMs)
+            timer.unref?.()
+          }
+          let outcome: { settleMs: number; skipFinalize?: boolean } | null = null
+          let failure: unknown = null
+          try {
+            outcome = await runOp(controller.signal)
+          } catch (error) {
+            failure = error
+          } finally {
+            if (timer) clearTimeout(timer)
+          }
+          if (timedOut) {
+            if (config.type === "local" && entry.client.terminate) {
+              await entry.client.terminate()
+              retireEntry(entry)
+            }
+            throw new BrokerTimeoutError(
+              server,
+              op,
+              toolName,
+              timeoutMs,
+              config.type === "remote",
+            )
+          }
+          if (failure) throw failure
+          if (outcome && outcome.settleMs > 0) {
+            await sleep(outcome.settleMs)
+            toolsChanged = entry.client.toolsChanged
+            if (op === "listTools" || op === "callTool") result.toolsChanged = toolsChanged
+          }
+          if (!outcome?.skipFinalize) {
+            entry.toolsChanged = toolsChanged
+            resetIdle(entry, idleMs)
+          }
+          return false
         })
-        for (const connection of connections) {
-          connection.write(notice + "\n")
-        }
+        if (!stale) complete = true
+      } finally {
+        releaseSemaphore()
       }
-    } finally {
-      releaseSemaphore()
+    }
+    socket.write(JSON.stringify({ id, result, toolsChanged }) + "\n")
+    if (toolsChanged) {
+      const notice = JSON.stringify({
+        type: "notification",
+        server,
+        method: "notifications/tools/list_changed",
+      })
+      for (const connection of connections) {
+        connection.write(notice + "\n")
+      }
     }
   } catch (error) {
-    socket.write(
-      JSON.stringify({
-        id,
-        error: { message: error instanceof Error ? error.message : String(error) },
-      }) + "\n",
-    )
+    const payload: any = {
+      id,
+      error: { message: error instanceof Error ? error.message : String(error) },
+    }
+    if (error instanceof BrokerTimeoutError) payload.error.code = error.code
+    socket.write(JSON.stringify(payload) + "\n")
   }
 }
 

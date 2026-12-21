@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Added
+- `brokerTimeoutMs` option (default `300000`; `0` disables) for broker operations.
+
+### Fixed
+- Broker timeouts now start when an operation begins running instead of while it waits behind other calls, and timeout errors name the slow server/tool.
+- The operation deadline stops when the Model Context Protocol (MCP) response returns, before the notification-settling wait; on timeout the broker aborts the request before releasing the per-server lock. Local stdio servers are terminated and replaced; remote timeout errors state that the outcome is unknown and the remote call may still run. Timed-out calls are not retried.
+- A broker timeout no longer closes the shared broker client, so queued calls continue and only the timed-out call counts toward `parkAfterFailures`; a later success clears the park timer.
+- The broker socket moved to `broker-v2.sock`, so clients never reuse an older already-running broker without timeout support.
+
 ## [0.1.23] - 2026-12-15
 
 ### Fixed

@@ -20,20 +20,30 @@ export type RemoteServerConfig = {
 
 export type McpServerConfig = LocalServerConfig | RemoteServerConfig
 
+/** Código de error del broker cuando una operación en ejecución supera su timeout. */
+export const MCP_TIMEOUT_CODE = "MCP_TIMEOUT"
+
+export type McpCallOptions = {
+  signal?: AbortSignal
+}
+
 /** Interfaz común para clientes stdio y HTTP. */
 export interface McpClient {
   readonly alive: boolean
   toolsChanged: boolean
-  initialize(): Promise<void>
-  listTools(): Promise<any[]>
-  callTool(name: string, args: unknown): Promise<any>
+  initialize(options?: McpCallOptions): Promise<void>
+  listTools(options?: McpCallOptions): Promise<any[]>
+  callTool(name: string, args: unknown, options?: McpCallOptions): Promise<any>
   consumeToolsChanged(): boolean
   close(): void
+  /** Detiene el proceso y espera a que termine; lo usan los clientes stdio. */
+  terminate?(): Promise<void>
 }
 
 type Pending = {
   resolve: (value: any) => void
   reject: (error: Error) => void
+  cleanup: () => void
 }
 
 /**
@@ -45,6 +55,7 @@ export class StdioMcpClient {
   private buffer = ""
   private nextId = 1
   private readonly pending = new Map<number, Pending>()
+  private readonly timeoutMs: number
   private closed = false
   private failure: Error | null = null
   toolsChanged = false
@@ -59,7 +70,8 @@ export class StdioMcpClient {
     return changed
   }
 
-  constructor(config: LocalServerConfig) {
+  constructor(config: LocalServerConfig, timeoutMs = 60_000) {
+    this.timeoutMs = Math.max(0, timeoutMs)
     const environment: Record<string, string | undefined> = { ...process.env }
     for (const [key, value] of Object.entries(config.environment ?? {})) {
       environment[key] = value.replace(/\{env:([^}]+)\}/g, (_match, name: string) => {
@@ -121,74 +133,150 @@ export class StdioMcpClient {
     }
   }
 
-  private send(method: string, params: unknown, notification = false): Promise<any> {
+  private send(
+    method: string,
+    params: unknown,
+    notification = false,
+    options?: McpCallOptions,
+  ): Promise<any> {
     if (this.closed) return Promise.reject(new Error("MCP client cerrado"))
     if (this.failure) return Promise.reject(this.failure)
     const id = notification ? undefined : this.nextId++
     const payload: Record<string, unknown> = { jsonrpc: "2.0", method, params }
     if (id !== undefined) payload.id = id
-    this.proc.stdin?.write(JSON.stringify(payload) + "\n")
-    if (id === undefined) return Promise.resolve(undefined)
+    if (id === undefined) {
+      this.proc.stdin?.write(JSON.stringify(payload) + "\n")
+      return Promise.resolve(undefined)
+    }
+    const signal = options?.signal
+    if (signal?.aborted) return Promise.reject(new Error("MCP operation aborted"))
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject })
-      const timer = setTimeout(() => {
-        if (this.pending.delete(id)) reject(new Error(`MCP timeout: ${method}`))
-      }, 60_000)
-      timer.unref?.()
+      let timer: ReturnType<typeof setTimeout> | null = null
+      let done = false
+      const cleanup = () => {
+        if (timer) clearTimeout(timer)
+        timer = null
+        signal?.removeEventListener?.("abort", onAbort)
+      }
+      const onAbort = () => {
+        if (done) return
+        done = true
+        if (this.pending.delete(id)) cleanup()
+        reject(new Error("MCP operation aborted"))
+      }
+      const waiter: Pending = {
+        resolve: (value) => {
+          if (done) return
+          done = true
+          cleanup()
+          resolve(value)
+        },
+        reject: (error) => {
+          if (done) return
+          done = true
+          cleanup()
+          reject(error)
+        },
+        cleanup: () => {
+          if (!done) cleanup()
+        },
+      }
+      if (!signal && this.timeoutMs > 0) {
+        timer = setTimeout(() => {
+          if (done) return
+          done = true
+          if (this.pending.delete(id)) cleanup()
+          reject(new Error(`MCP timeout: ${method}`))
+        }, this.timeoutMs)
+        timer.unref?.()
+      }
+      this.pending.set(id, waiter)
+      signal?.addEventListener?.("abort", onAbort, { once: true })
+      if (signal?.aborted) {
+        onAbort()
+        return
+      }
+      this.proc.stdin?.write(JSON.stringify(payload) + "\n")
     })
   }
 
-  async initialize(): Promise<void> {
-    await this.send("initialize", {
-      protocolVersion: "2025-11-25",
-      capabilities: {},
-      clientInfo: { name: "opencode-lazy-mcp", version: "0.1.0" },
-    })
+  async initialize(options?: McpCallOptions): Promise<void> {
+    await this.send(
+      "initialize",
+      {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "opencode-lazy-mcp", version: "0.1.0" },
+      },
+      false,
+      options,
+    )
     await this.send("notifications/initialized", {}, true)
   }
 
-  async listTools(): Promise<any[]> {
-    const result = await this.send("tools/list", {})
+  async listTools(options?: McpCallOptions): Promise<any[]> {
+    const result = await this.send("tools/list", {}, false, options)
     return Array.isArray(result?.tools) ? result.tools : []
   }
 
-  async callTool(name: string, args: unknown): Promise<any> {
-    return this.send("tools/call", { name, arguments: args ?? {} })
+  async callTool(name: string, args: unknown, options?: McpCallOptions): Promise<any> {
+    return this.send("tools/call", { name, arguments: args ?? {} }, false, options)
+  }
+
+  private signalProcess(signal: NodeJS.Signals): void {
+    const pid = this.proc.pid
+    if (pid && pid > 1) {
+      try {
+        process.kill(-pid, signal)
+        return
+      } catch {
+        /* sin grupo propio */
+      }
+    }
+    try {
+      this.proc.kill(signal)
+    } catch {
+      /* ya murió */
+    }
+  }
+
+  private hasExited(): boolean {
+    return this.proc.exitCode !== null || this.proc.signalCode !== null
+  }
+
+  private waitForExit(timeoutMs: number): Promise<boolean> {
+    if (this.hasExited()) return Promise.resolve(true)
+    return new Promise((resolve) => {
+      let settled = false
+      const finish = (value: boolean) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        this.proc.off("exit", onExit)
+        resolve(value)
+      }
+      const onExit = () => finish(true)
+      const timer = setTimeout(() => finish(false), timeoutMs)
+      timer.unref?.()
+      this.proc.once("exit", onExit)
+    })
+  }
+
+  async terminate(): Promise<void> {
+    this.closed = true
+    if (this.hasExited()) return
+    this.signalProcess("SIGTERM")
+    if (await this.waitForExit(1000)) return
+    this.signalProcess("SIGKILL")
+    await this.waitForExit(1000)
   }
 
   close(): void {
     if (this.closed) return
     this.closed = true
-    const pid = this.proc.pid
-    if (pid && pid > 1) {
-      try {
-        process.kill(-pid, "SIGTERM")
-      } catch {
-        try {
-          this.proc.kill("SIGTERM")
-        } catch {
-          /* ya murió */
-        }
-      }
-      const killer = setTimeout(() => {
-        try {
-          process.kill(-pid, "SIGKILL")
-        } catch {
-          try {
-            this.proc.kill("SIGKILL")
-          } catch {
-            /* ya murió */
-          }
-        }
-      }, 5000)
-      killer.unref?.()
-    } else {
-      try {
-        this.proc.kill("SIGTERM")
-      } catch {
-        /* ya murió */
-      }
-    }
+    this.signalProcess("SIGTERM")
+    const killer = setTimeout(() => this.signalProcess("SIGKILL"), 5000)
+    killer.unref?.()
   }
 }
 

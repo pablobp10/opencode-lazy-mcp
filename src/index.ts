@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import {
+  MCP_TIMEOUT_CODE,
   StdioMcpClient,
   resultText,
   type McpClient,
@@ -44,10 +45,18 @@ const makeClient = async (
   maxConcurrentCalls: number,
   maxQueuedCalls: number,
   idleMs: number,
+  brokerTimeoutMs: number,
 ): Promise<McpClient> => {
   const effective = config.type === "remote" ? await withAuthorizationHeader(server, config) : config
   if (sharedBroker) {
-    return new BrokerMcpClient(server, effective, maxConcurrentCalls, maxQueuedCalls, idleMs)
+    return new BrokerMcpClient(
+      server,
+      effective,
+      maxConcurrentCalls,
+      maxQueuedCalls,
+      idleMs,
+      brokerTimeoutMs,
+    )
   }
   const direct =
     effective.type === "remote"
@@ -139,6 +148,7 @@ export default Plugin.define({
     const lazyFromCache = opts.lazyFromCache !== false
     const maxLifetimeMs = Math.max(0, Number(opts.maxLifetimeMs ?? 0))
     const callTimeoutMs = Math.max(0, Number(opts.callTimeoutMs ?? 0))
+    const brokerTimeoutMs = Math.max(0, Number(opts.brokerTimeoutMs ?? 300_000))
     const maxRetries = Math.max(0, Math.floor(Number(opts.maxRetries ?? 1)))
     const retryBackoffMs = Math.max(0, Number(opts.retryBackoffMs ?? 200))
     const parkAfterFailures = Math.max(1, Math.floor(Number(opts.parkAfterFailures ?? 3)))
@@ -225,7 +235,15 @@ export default Plugin.define({
             healthResults[name] = cachedHealth
             continue
           }
-          const probe = await makeClient(name, config, sharedBroker, maxConcurrentCalls, maxQueuedCalls, idleMs)
+          const probe = await makeClient(
+            name,
+            config,
+            sharedBroker,
+            maxConcurrentCalls,
+            maxQueuedCalls,
+            idleMs,
+            brokerTimeoutMs,
+          )
           try {
             await probe.initialize()
             const tools = await probe.listTools()
@@ -304,7 +322,15 @@ export default Plugin.define({
             healthResults[name] = { ok: false, hash: hash(config) }
             continue
           }
-          const probe = await makeClient(name, config, sharedBroker, maxConcurrentCalls, maxQueuedCalls, idleMs)
+          const probe = await makeClient(
+            name,
+            config,
+            sharedBroker,
+            maxConcurrentCalls,
+            maxQueuedCalls,
+            idleMs,
+            brokerTimeoutMs,
+          )
           try {
             await probe.initialize()
             const tools = await probe.listTools()
@@ -431,6 +457,7 @@ export default Plugin.define({
             maxConcurrentCalls,
             maxQueuedCalls,
             idleMs,
+            brokerTimeoutMs,
           )
           await client.initialize()
           clients.set(server, client)
@@ -500,17 +527,22 @@ export default Plugin.define({
                         `MCP ${server}/${tool.name}`,
                       )
                       consecutiveFailures[server] = 0
+                      delete parkedUntil[server]
                       const text = resultText(result)
                       return { content: sanitizeResults ? sanitizeOutput(text) : text }
                     } catch (error) {
                       lastError = error
                       stats.failures[server] = (stats.failures[server] ?? 0) + 1
                       consecutiveFailures[server] = (consecutiveFailures[server] ?? 0) + 1
-                      closeClient(server)
+                      const isBrokerTimeout =
+                        error instanceof Error &&
+                        (error as Error & { code?: string }).code === MCP_TIMEOUT_CODE
+                      if (!isBrokerTimeout) closeClient(server)
                       if (consecutiveFailures[server] >= parkAfterFailures) {
                         parkedUntil[server] = Date.now() + parkedRetryMs
                         break
                       }
+                      if (isBrokerTimeout) break
                     }
                   }
                   throw lastError ?? new Error(`MCP ${server}/${tool.name} falló`)

@@ -1,4 +1,4 @@
-import type { McpClient, RemoteServerConfig } from "./mcp-client.ts"
+import type { McpCallOptions, McpClient, RemoteServerConfig } from "./mcp-client.ts"
 
 type JsonRpc = {
   jsonrpc?: string
@@ -36,7 +36,11 @@ export class HttpMcpClient implements McpClient {
     return this.failure === null
   }
 
-  private async request(payload: Record<string, unknown>, notification = false): Promise<any> {
+  private async request(
+    payload: Record<string, unknown>,
+    notification = false,
+    options?: McpCallOptions,
+  ): Promise<any> {
     if (this.failure) throw this.failure
     const headers: Record<string, string> = {
       "content-type": "application/json",
@@ -45,11 +49,13 @@ export class HttpMcpClient implements McpClient {
       ...this.headers,
     }
     if (this.sessionId) headers["mcp-session-id"] = this.sessionId
+    const signal = options?.signal
     try {
       const response = await fetch(this.config.url, {
         method: "POST",
         headers,
         body: JSON.stringify({ jsonrpc: "2.0", ...payload }),
+        signal,
       })
       const sid = response.headers.get("mcp-session-id")
       if (sid) this.sessionId = sid
@@ -65,7 +71,7 @@ export class HttpMcpClient implements McpClient {
       if (message.error) throw new Error(JSON.stringify(message.error))
       return message.result
     } catch (error) {
-      this.failure = error as Error
+      if (!signal?.aborted) this.failure = error as Error
       throw error
     }
   }
@@ -93,31 +99,43 @@ export class HttpMcpClient implements McpClient {
     return found
   }
 
-  async initialize(): Promise<void> {
-    const result = await this.request({
-      id: this.nextId++,
-      method: "initialize",
-      params: {
-        protocolVersion: "2025-11-25",
-        capabilities: {},
-        clientInfo: { name: "opencode-lazy-mcp", version: "0.1.6" },
+  async initialize(options?: McpCallOptions): Promise<void> {
+    const result = await this.request(
+      {
+        id: this.nextId++,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "opencode-lazy-mcp", version: "0.1.6" },
+        },
       },
-    })
+      false,
+      options,
+    )
     if (!result) throw new Error("initialize no devolvió resultado")
-    await this.request({ method: "notifications/initialized", params: {} }, true)
+    await this.request({ method: "notifications/initialized", params: {} }, true, options)
   }
 
-  async listTools(): Promise<any[]> {
-    const result = await this.request({ id: this.nextId++, method: "tools/list", params: {} })
+  async listTools(options?: McpCallOptions): Promise<any[]> {
+    const result = await this.request(
+      { id: this.nextId++, method: "tools/list", params: {} },
+      false,
+      options,
+    )
     return Array.isArray(result?.tools) ? result.tools : []
   }
 
-  async callTool(name: string, args: unknown): Promise<any> {
-    return this.request({
-      id: this.nextId++,
-      method: "tools/call",
-      params: { name, arguments: args ?? {} },
-    })
+  async callTool(name: string, args: unknown, options?: McpCallOptions): Promise<any> {
+    return this.request(
+      {
+        id: this.nextId++,
+        method: "tools/call",
+        params: { name, arguments: args ?? {} },
+      },
+      false,
+      options,
+    )
   }
 
   consumeToolsChanged(): boolean {

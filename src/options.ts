@@ -18,6 +18,7 @@ export type LazyMcpOptions = {
   serverTools?: Record<string, { include?: string[]; exclude?: string[] }>
   maxLifetimeMs?: number
   callTimeoutMs?: number
+  brokerTimeoutMs?: number
   maxRetries?: number
   retryBackoffMs?: number
   parkAfterFailures?: number
@@ -36,7 +37,7 @@ export const OPTION_KEYS = [
   "coldStartBatchTimeoutMs", "verify", "healthTtlMs",
   "enforcePermissions", "sharedBroker", "maxConcurrentCalls", "maxQueuedCalls",
   "lazyFromCache", "readMcpServers", "toolInclude", "toolExclude", "serverTools", "maxLifetimeMs",
-  "callTimeoutMs", "maxRetries", "retryBackoffMs", "parkAfterFailures",
+  "callTimeoutMs", "brokerTimeoutMs", "maxRetries", "retryBackoffMs", "parkAfterFailures",
   "parkedRetryMs", "sanitizeResults", "statusCommand", "statusCommandName",
   "permissionResource", "permissionSave", "permissionMetadata",
   "normalizePermissionNames",
@@ -118,6 +119,7 @@ export const parseOptions = (raw: unknown): LazyMcpOptions => {
     serverTools,
     maxLifetimeMs: number("maxLifetimeMs", raw.maxLifetimeMs, 0),
     callTimeoutMs: number("callTimeoutMs", raw.callTimeoutMs, 0),
+    brokerTimeoutMs: number("brokerTimeoutMs", raw.brokerTimeoutMs, 300_000),
     maxRetries: number("maxRetries", raw.maxRetries, 1),
     retryBackoffMs: number("retryBackoffMs", raw.retryBackoffMs, 200),
     parkAfterFailures: number("parkAfterFailures", raw.parkAfterFailures, 3),

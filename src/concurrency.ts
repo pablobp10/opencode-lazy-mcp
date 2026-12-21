@@ -82,7 +82,7 @@ export class Semaphore {
 /**
  * Envuelve un cliente MCP para aplicar un límite de concurrencia.
  */
-import type { McpClient } from "./mcp-client.ts"
+import type { McpCallOptions, McpClient } from "./mcp-client.ts"
 
 export class LimitedMcpClient implements McpClient {
   private readonly client: McpClient
@@ -107,19 +107,19 @@ export class LimitedMcpClient implements McpClient {
     this.client.toolsChanged = value
   }
 
-  async initialize(): Promise<void> {
+  async initialize(options?: McpCallOptions): Promise<void> {
     const release = await this.semaphore.acquire()
     try {
-      await this.client.initialize()
+      await this.client.initialize(options)
     } finally {
       release()
     }
   }
 
-  async listTools(): Promise<any[]> {
+  async listTools(options?: McpCallOptions): Promise<any[]> {
     const release = await this.semaphore.acquire()
     try {
-      const tools = await this.client.listTools()
+      const tools = await this.client.listTools(options)
       this._toolsChanged = this.client.toolsChanged
       return tools
     } finally {
@@ -127,10 +127,10 @@ export class LimitedMcpClient implements McpClient {
     }
   }
 
-  async callTool(name: string, args: unknown): Promise<any> {
+  async callTool(name: string, args: unknown, options?: McpCallOptions): Promise<any> {
     const release = await this.semaphore.acquire()
     try {
-      const result = await this.client.callTool(name, args)
+      const result = await this.client.callTool(name, args, options)
       this._toolsChanged = this.client.toolsChanged
       return result
     } finally {

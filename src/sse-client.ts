@@ -1,6 +1,25 @@
-import type { McpClient, RemoteServerConfig } from "./mcp-client.ts"
+import type { McpCallOptions, McpClient, RemoteServerConfig } from "./mcp-client.ts"
 
-type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; cleanup: () => void }
+
+const awaitAbortable = async <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> => {
+  if (!signal) return promise
+  if (signal.aborted) throw new Error("MCP operation aborted")
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error("MCP operation aborted"))
+    signal.addEventListener("abort", onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort)
+        reject(error)
+      },
+    )
+  })
+}
 
 /**
  * Cliente para el transporte SSE legacy de MCP: el servidor abre un stream
@@ -14,14 +33,16 @@ export class LegacySseMcpClient implements McpClient {
   private resolveEndpoint!: (url: string) => void
   private readonly endpointPromise: Promise<string>
   private readonly pending = new Map<number, Pending>()
+  private readonly timeoutMs: number
   private readonly headers: Record<string, string>
   private failure: Error | null = null
   toolsChanged = false
 
   private readonly config: RemoteServerConfig
 
-  constructor(config: RemoteServerConfig) {
+  constructor(config: RemoteServerConfig, timeoutMs = 60_000) {
     this.config = config
+    this.timeoutMs = Math.max(0, timeoutMs)
     this.headers = {}
     for (const [key, value] of Object.entries(config.headers ?? {})) {
       this.headers[key] = value.replace(/\{env:([^}]+)\}/g, (_m, name: string) => process.env[name] ?? "")
@@ -37,10 +58,7 @@ export class LegacySseMcpClient implements McpClient {
 
   private fail(error: Error): void {
     this.failure = error
-    for (const entry of this.pending.values()) {
-      clearTimeout(entry.timer)
-      entry.reject(error)
-    }
+    for (const entry of this.pending.values()) entry.reject(error)
     this.pending.clear()
   }
 
@@ -87,7 +105,6 @@ export class LegacySseMcpClient implements McpClient {
     const entry = message?.id != null ? this.pending.get(Number(message.id)) : undefined
     if (!entry) return
     this.pending.delete(Number(message.id))
-    clearTimeout(entry.timer)
     if (message.error) entry.reject(new Error(JSON.stringify(message.error)))
     else entry.resolve(message.result)
   }
@@ -108,16 +125,24 @@ export class LegacySseMcpClient implements McpClient {
         this.fail(error as Error)
       }
     }
+    if (this.failure) throw this.failure
     return this.endpointPromise
   }
 
-  private async request(payload: Record<string, unknown>, notification = false): Promise<any> {
+  private async request(
+    payload: Record<string, unknown>,
+    notification = false,
+    options?: McpCallOptions,
+  ): Promise<any> {
     if (this.failure) throw this.failure
-    const endpoint = await this.connect()
+    const signal = options?.signal
+    if (signal?.aborted) throw new Error("MCP operation aborted")
+    const endpoint = await awaitAbortable(this.connect(), signal)
     const response = await fetch(endpoint, {
       method: "POST",
       headers: { "content-type": "application/json", ...this.headers },
       body: JSON.stringify({ jsonrpc: "2.0", ...payload }),
+      signal,
     })
     if (!response.ok && response.status !== 202) {
       throw new Error(`MCP SSE POST ${response.status}: ${await response.text()}`)
@@ -125,40 +150,88 @@ export class LegacySseMcpClient implements McpClient {
     if (notification) return undefined
     const id = Number(payload.id)
     return new Promise<any>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id)
-        reject(new Error(`MCP SSE timeout: ${payload.method ?? "request"}`))
-      }, 60_000)
-      timer.unref?.()
-      this.pending.set(id, { resolve, reject, timer })
+      let timer: ReturnType<typeof setTimeout> | null = null
+      let done = false
+      const cleanup = () => {
+        if (timer) clearTimeout(timer)
+        timer = null
+        signal?.removeEventListener?.("abort", onAbort)
+      }
+      const onAbort = () => {
+        if (done) return
+        done = true
+        if (this.pending.delete(id)) cleanup()
+        reject(new Error("MCP operation aborted"))
+      }
+      const entry: Pending = {
+        resolve: (value) => {
+          if (done) return
+          done = true
+          cleanup()
+          resolve(value)
+        },
+        reject: (error) => {
+          if (done) return
+          done = true
+          cleanup()
+          reject(error)
+        },
+        cleanup: () => {
+          if (!done) cleanup()
+        },
+      }
+      if (!signal && this.timeoutMs > 0) {
+        timer = setTimeout(() => {
+          if (done) return
+          done = true
+          if (this.pending.delete(id)) cleanup()
+          reject(new Error(`MCP SSE timeout: ${payload.method ?? "request"}`))
+        }, this.timeoutMs)
+        timer.unref?.()
+      }
+      this.pending.set(id, entry)
+      signal?.addEventListener?.("abort", onAbort, { once: true })
+      if (signal?.aborted) onAbort()
     })
   }
 
-  async initialize(): Promise<void> {
-    const result = await this.request({
-      id: this.nextId++,
-      method: "initialize",
-      params: {
-        protocolVersion: "2025-06-18",
-        capabilities: {},
-        clientInfo: { name: "opencode-lazy-mcp", version: "0.1.17" },
+  async initialize(options?: McpCallOptions): Promise<void> {
+    const result = await this.request(
+      {
+        id: this.nextId++,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "opencode-lazy-mcp", version: "0.1.17" },
+        },
       },
-    })
+      false,
+      options,
+    )
     if (!result) throw new Error("initialize no devolvió resultado")
-    await this.request({ method: "notifications/initialized", params: {} }, true)
+    await this.request({ method: "notifications/initialized", params: {} }, true, options)
   }
 
-  async listTools(): Promise<any[]> {
-    const result = await this.request({ id: this.nextId++, method: "tools/list", params: {} })
+  async listTools(options?: McpCallOptions): Promise<any[]> {
+    const result = await this.request(
+      { id: this.nextId++, method: "tools/list", params: {} },
+      false,
+      options,
+    )
     return Array.isArray(result?.tools) ? result.tools : []
   }
 
-  async callTool(name: string, args: unknown): Promise<any> {
-    return this.request({
-      id: this.nextId++,
-      method: "tools/call",
-      params: { name, arguments: args ?? {} },
-    })
+  async callTool(name: string, args: unknown, options?: McpCallOptions): Promise<any> {
+    return this.request(
+      {
+        id: this.nextId++,
+        method: "tools/call",
+        params: { name, arguments: args ?? {} },
+      },
+      false,
+      options,
+    )
   }
 
   consumeToolsChanged(): boolean {

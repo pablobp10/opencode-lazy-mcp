@@ -115,6 +115,11 @@
       "minimum": 0,
       "default": 0
     },
+    "brokerTimeoutMs": {
+      "type": "number",
+      "minimum": 0,
+      "default": 300000
+    },
     "maxRetries": {
       "type": "number",
       "minimum": 0,

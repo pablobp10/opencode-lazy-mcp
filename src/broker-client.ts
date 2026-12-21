@@ -2,7 +2,8 @@ import fs from "node:fs"
 import net from "node:net"
 import path from "node:path"
 import { spawn } from "node:child_process"
-import type { McpClient, McpServerConfig } from "./mcp-client.ts"
+import type { McpCallOptions, McpClient, McpServerConfig } from "./mcp-client.ts"
+import { MCP_TIMEOUT_CODE } from "./mcp-client.ts"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -11,7 +12,7 @@ export const brokerSocketPath = (): string => {
     process.env.XDG_RUNTIME_DIR ||
     path.join(process.env.HOME || "", ".local", "share", "opencode-lazy-mcp")
   fs.mkdirSync(base, { recursive: true })
-  return path.join(base, "broker.sock")
+  return path.join(base, "broker-v2.sock")
 }
 
 const lockPath = () => brokerSocketPath() + ".lock"
@@ -160,13 +161,22 @@ export class BrokerMcpClient implements McpClient {
   private readonly maxConcurrent: number
   private readonly maxQueued: number
   private readonly idleMs: number
+  private readonly brokerTimeoutMs: number
 
-  constructor(server: string, config: McpServerConfig, maxConcurrent = 4, maxQueued = 16, idleMs = 300_000) {
+  constructor(
+    server: string,
+    config: McpServerConfig,
+    maxConcurrent = 4,
+    maxQueued = 16,
+    idleMs = 300_000,
+    brokerTimeoutMs = 300_000,
+  ) {
     this.server = server
     this.config = config
     this.maxConcurrent = maxConcurrent
     this.maxQueued = maxQueued
     this.idleMs = Math.max(1000, idleMs)
+    this.brokerTimeoutMs = Math.max(0, brokerTimeoutMs)
   }
 
   get alive(): boolean {
@@ -204,8 +214,13 @@ export class BrokerMcpClient implements McpClient {
           const reject = this.rejectors.get(message.id)!
           this.pending.delete(message.id)
           this.rejectors.delete(message.id)
-          if (message.error) reject(new Error(message.error.message ?? "error del broker"))
-          else {
+          if (message.error) {
+            const error = new Error(message.error.message ?? "error del broker") as Error & {
+              code?: string
+            }
+            if (typeof message.error.code === "string") error.code = message.error.code
+            reject(error)
+          } else {
             if (message.toolsChanged) this.toolsChanged = true
             resolve(message.result)
           }
@@ -245,34 +260,30 @@ export class BrokerMcpClient implements McpClient {
         op,
         params,
         idleMs: this.idleMs,
+        timeoutMs: this.brokerTimeoutMs,
         maxConcurrent: this.maxConcurrent,
         maxQueued: this.maxQueued,
       }) + "\n",
     )
+    // El timeout lo aplica el broker cuando la operación empieza a ejecutarse,
+    // no mientras espera en la cola o el lock del servidor.
     return new Promise((resolve, reject) => {
       this.pending.set(id, resolve)
       this.rejectors.set(id, reject)
-      const timer = setTimeout(() => {
-        if (this.pending.delete(id)) {
-          this.rejectors.delete(id)
-          reject(new Error(`broker timeout: ${op}`))
-        }
-      }, 60000)
-      timer.unref?.()
     })
   }
 
-  async initialize(): Promise<void> {
+  async initialize(_options?: McpCallOptions): Promise<void> {
     await this.request("initialize")
   }
 
-  async listTools(): Promise<any[]> {
+  async listTools(_options?: McpCallOptions): Promise<any[]> {
     const result = await this.request("listTools")
     if (result?.toolsChanged) this.toolsChanged = true
     return Array.isArray(result?.tools) ? result.tools : []
   }
 
-  async callTool(name: string, args: unknown): Promise<any> {
+  async callTool(name: string, args: unknown, _options?: McpCallOptions): Promise<any> {
     const result = await this.request("callTool", { name, arguments: args ?? {} })
     if (result?.toolsChanged) this.toolsChanged = true
     return result?.result

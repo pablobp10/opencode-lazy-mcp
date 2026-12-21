@@ -132,6 +132,7 @@ You can also use the CLI: `opencode plugin add opencode-lazy-mcp`.
 | `serverTools` | Per-server tool filters. | `{ server: { include?, exclude? } }`; overrides global filters for that server. | none |
 | `maxLifetimeMs` | Recycle an MCP after this total age, even if active. | Lifetime timer closes the client and it restarts on next call. | `0` (off) |
 | `callTimeoutMs` | Hard timeout per tool call. | `Promise.race` wrapper around `callTool`. | `0` (off) |
+| `brokerTimeoutMs` | How long a broker operation may run once it starts. | Applied by the broker after the per-server queue and lock, so queued calls do not inherit another call's clock; timeout errors name the server/tool. The broker aborts the operation and replaces a local server process; for remote servers the outcome is unknown and the remote call may still run. Timed-out calls are not retried. `0` disables it. | `300000` (5 min) |
 | `maxRetries` | Retries after a failed call. | Rebuilds the client between attempts, then parks the server if configured. | `1` |
 | `retryBackoffMs` | Base backoff between retries. | Exponential: `base * 2^(attempt-1)`. | `200` |
 | `parkAfterFailures` | Consecutive failures before parking a server. | Parked servers refuse calls until `parkedRetryMs` elapses. | `3` |
@@ -156,6 +157,7 @@ You can also use the CLI: `opencode plugin add opencode-lazy-mcp`.
 | Robustness | That a dead process does not hang for 60 s. | `exit` marks `failure` and the call fails instantly → OK |
 | Full plugin | Permissions, status command, healthy/failed and real result. | `npm test` → 28 assertions OK |
 | Shared broker | One daemon manages MCPs across locations. | `broker.test.mjs` → `BROKER OK` |
+| Broker timeout | A slow call does not time out calls queued behind it; timeout errors name the slow call. | `broker-timeout.test.mjs` → `BROKER TIMEOUT OK` |
 | Server compatibility | `stdio`/`http`/`sse` config formats, OAuth remotes and legacy SSE. | `server-compat.test.mjs` → `TODO OK` |
 | OAuth refresh | Renews an expired token and persists the rotated credential. | `oauth-refresh.test.mjs` → `OAUTH REFRESH OK` |
 | Load in OpenCode | That the host recognizes it as a plugin. | `opencode plugin list` → `opencode-lazy-mcp  0.1.7  opencode-lazy-mcp` |
@@ -191,7 +193,9 @@ opencode-lazy-mcp/
 │   ├── plugin.test.mjs   # full plugin with simulated ctx
 │   ├── http-client.test.mjs # fake HTTP server (session + event stream)
 │   ├── broker.test.mjs   # shared broker against a real MCP
+│   ├── broker-timeout.test.mjs # broker per-operation timeout and queue
 │   ├── mock-mcp.cjs      # test stdio server
+│   ├── mock-slow.cjs     # test stdio server with a slow tool
 │   └── mock-exit.cjs     # server that dies after initialize
 ├── .github/workflows/ci.yml # build + tests on every push/PR
 ├── package.json
