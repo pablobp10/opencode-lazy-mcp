@@ -3,6 +3,7 @@ import net from "node:net"
 import path from "node:path"
 import { spawn } from "node:child_process"
 import type { McpClient, McpServerConfig } from "./mcp-client.ts"
+import { elicit, type ElicitationHandler } from "./elicitation.ts"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -151,6 +152,10 @@ export class BrokerMcpClient implements McpClient {
   private nextId = 1
   private readonly pending = new Map<number, (value: any) => void>()
   private readonly rejectors = new Map<number, (error: Error) => void>()
+  private readonly timers = new Map<number, ReturnType<typeof setTimeout>>()
+  private readonly callOps = new Map<number, string>()
+  private readonly callHandlers = new Map<number, ElicitationHandler>()
+  private activeElicitations = 0
   private closed = false
   private failed = false
   toolsChanged = false
@@ -160,13 +165,22 @@ export class BrokerMcpClient implements McpClient {
   private readonly maxConcurrent: number
   private readonly maxQueued: number
   private readonly idleMs: number
+  private readonly callTimeoutMs: number
 
-  constructor(server: string, config: McpServerConfig, maxConcurrent = 4, maxQueued = 16, idleMs = 300_000) {
+  constructor(
+    server: string,
+    config: McpServerConfig,
+    maxConcurrent = 4,
+    maxQueued = 16,
+    idleMs = 300_000,
+    callTimeoutMs = 60_000,
+  ) {
     this.server = server
     this.config = config
     this.maxConcurrent = maxConcurrent
     this.maxQueued = maxQueued
     this.idleMs = Math.max(1000, idleMs)
+    this.callTimeoutMs = Math.max(1, callTimeoutMs)
   }
 
   get alive(): boolean {
@@ -193,6 +207,10 @@ export class BrokerMcpClient implements McpClient {
         } catch {
           continue
         }
+        if (message?.type === "elicitation") {
+          void this.handleElicitation(message)
+          continue
+        }
         if (message?.type === "notification") {
           if (message.server === this.server && message.method === "notifications/tools/list_changed") {
             this.toolsChanged = true
@@ -202,8 +220,7 @@ export class BrokerMcpClient implements McpClient {
         if (message?.id != null && this.pending.has(message.id)) {
           const resolve = this.pending.get(message.id)!
           const reject = this.rejectors.get(message.id)!
-          this.pending.delete(message.id)
-          this.rejectors.delete(message.id)
+          this.cleanupCall(message.id)
           if (message.error) reject(new Error(message.error.message ?? "error del broker"))
           else {
             if (message.toolsChanged) this.toolsChanged = true
@@ -214,16 +231,12 @@ export class BrokerMcpClient implements McpClient {
     })
     socket.on("error", (error: Error) => {
       this.failed = true
-      for (const reject of this.rejectors.values()) reject(error)
-      this.pending.clear()
-      this.rejectors.clear()
+      this.failAll(error)
       this.socket = null
     })
     socket.on("close", () => {
       if (!this.closed) this.failed = true
-      for (const reject of this.rejectors.values()) reject(new Error("broker desconectado"))
-      this.pending.clear()
-      this.rejectors.clear()
+      this.failAll(new Error("broker desconectado"))
       this.socket = null
     })
     await new Promise<void>((resolve, reject) => {
@@ -233,32 +246,99 @@ export class BrokerMcpClient implements McpClient {
     return socket
   }
 
-  private async request(op: string, params: Record<string, unknown> = {}): Promise<any> {
+  private cleanupCall(id: number): void {
+    this.pending.delete(id)
+    this.rejectors.delete(id)
+    this.callOps.delete(id)
+    this.callHandlers.delete(id)
+    const timer = this.timers.get(id)
+    if (timer) clearTimeout(timer)
+    this.timers.delete(id)
+  }
+
+  private failCall(id: number, error: Error): void {
+    const reject = this.rejectors.get(id)
+    this.cleanupCall(id)
+    reject?.(error)
+  }
+
+  private failAll(error: Error): void {
+    const ids = new Set([...this.pending.keys(), ...this.rejectors.keys()])
+    for (const id of ids) this.failCall(id, error)
+  }
+
+  private armTimer(id: number): void {
+    if (this.activeElicitations > 0 || this.timers.has(id) || !this.pending.has(id)) return
+    const op = this.callOps.get(id) ?? "callTool"
+    const timer = setTimeout(() => {
+      if (this.pending.has(id)) this.failCall(id, new Error(`broker timeout: ${op}`))
+    }, this.callTimeoutMs)
+    timer.unref?.()
+    this.timers.set(id, timer)
+  }
+
+  private pauseAllTimers(): void {
+    for (const [id, timer] of this.timers) {
+      clearTimeout(timer)
+      this.timers.delete(id)
+    }
+  }
+
+  private resumeAllTimers(): void {
+    if (this.activeElicitations > 0) return
+    for (const id of this.pending.keys()) this.armTimer(id)
+  }
+
+  private async handleElicitation(message: any): Promise<void> {
+    const callId = Number(message.callId)
+    this.activeElicitations += 1
+    this.pauseAllTimers()
+    try {
+      const result = await elicit(this.callHandlers.get(callId), message.params)
+      const socket = this.socket
+      if (socket && !this.closed) {
+        try {
+          socket.write(JSON.stringify({ type: "elicitationResponse", id: message.id, result }) + "\n")
+        } catch {
+          /* conexión perdida */
+        }
+      }
+    } finally {
+      this.activeElicitations -= 1
+      this.resumeAllTimers()
+    }
+  }
+
+  private async request(
+    op: string,
+    params: Record<string, unknown> = {},
+    onElicitation?: ElicitationHandler,
+  ): Promise<any> {
     if (this.closed) throw new Error("cliente broker cerrado")
     const socket = await this.connect()
     const id = this.nextId++
-    socket.write(
-      JSON.stringify({
-        id,
-        server: this.server,
-        config: this.config,
-        op,
-        params,
-        idleMs: this.idleMs,
-        maxConcurrent: this.maxConcurrent,
-        maxQueued: this.maxQueued,
-      }) + "\n",
-    )
     return new Promise((resolve, reject) => {
       this.pending.set(id, resolve)
       this.rejectors.set(id, reject)
-      const timer = setTimeout(() => {
-        if (this.pending.delete(id)) {
-          this.rejectors.delete(id)
-          reject(new Error(`broker timeout: ${op}`))
-        }
-      }, 60000)
-      timer.unref?.()
+      this.callOps.set(id, op)
+      if (onElicitation) this.callHandlers.set(id, onElicitation)
+      this.armTimer(id)
+      try {
+        socket.write(
+          JSON.stringify({
+            id,
+            server: this.server,
+            config: this.config,
+            op,
+            params,
+            idleMs: this.idleMs,
+            maxConcurrent: this.maxConcurrent,
+            maxQueued: this.maxQueued,
+          }) + "\n",
+        )
+      } catch (error) {
+        this.failCall(id, error instanceof Error ? error : new Error(String(error)))
+      }
     })
   }
 
@@ -272,8 +352,8 @@ export class BrokerMcpClient implements McpClient {
     return Array.isArray(result?.tools) ? result.tools : []
   }
 
-  async callTool(name: string, args: unknown): Promise<any> {
-    const result = await this.request("callTool", { name, arguments: args ?? {} })
+  async callTool(name: string, args: unknown, onElicitation?: ElicitationHandler): Promise<any> {
+    const result = await this.request("callTool", { name, arguments: args ?? {} }, onElicitation)
     if (result?.toolsChanged) this.toolsChanged = true
     return result?.result
   }

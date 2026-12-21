@@ -7,6 +7,12 @@ import { HttpMcpClient } from "./http-client.ts"
 import { LegacySseMcpClient } from "./sse-client.ts"
 import { Semaphore } from "./concurrency.ts"
 import type { McpClient, McpServerConfig } from "./mcp-client.ts"
+import {
+  ELICITATION_TIMEOUT_MS,
+  asElicitationResult,
+  type ElicitationParams,
+  type ElicitationResult,
+} from "./elicitation.ts"
 
 export const brokerSocketPath = (): string => {
   const base =
@@ -35,8 +41,15 @@ type ProcessEntry = {
   timer: ReturnType<typeof setTimeout> | null
 }
 
+type PendingElicitation = {
+  resolve: (result: ElicitationResult) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
 const processes = new Map<string, ProcessEntry>()
 const connections = new Set<net.Socket>()
+const pendingElicitations = new Map<net.Socket, Map<string, PendingElicitation>>()
+let nextElicitationId = 1
 let brokerStarted = false
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -117,6 +130,36 @@ const ensureInitialized = async (entry: ProcessEntry): Promise<void> => {
   entry.initialized = true
 }
 
+const relayElicitation = (
+  socket: net.Socket,
+  callId: unknown,
+  server: string,
+  params: ElicitationParams,
+): Promise<ElicitationResult> =>
+  new Promise((resolve) => {
+    if (socket.destroyed) {
+      resolve({ action: "cancel" })
+      return
+    }
+    let pending = pendingElicitations.get(socket)
+    if (!pending) {
+      pending = new Map()
+      pendingElicitations.set(socket, pending)
+    }
+    const id = `elicit-${nextElicitationId++}`
+    const timer = setTimeout(() => {
+      if (pending?.delete(id)) resolve({ action: "cancel" })
+    }, ELICITATION_TIMEOUT_MS)
+    timer.unref?.()
+    pending.set(id, { resolve, timer })
+    try {
+      socket.write(JSON.stringify({ type: "elicitation", id, callId, server, params }) + "\n")
+    } catch {
+      if (pending.delete(id)) clearTimeout(timer)
+      resolve({ action: "cancel" })
+    }
+  })
+
 const handleRequest = async (socket: net.Socket, request: any): Promise<void> => {
   const id = request?.id
   try {
@@ -146,6 +189,7 @@ const handleRequest = async (socket: net.Socket, request: any): Promise<void> =>
           const toolResult = await entry.client.callTool(
             String(request?.params?.name ?? ""),
             request?.params?.arguments,
+            (params) => relayElicitation(socket, id, server, params),
           )
           await sleep(100)
           toolsChanged = entry.client.toolsChanged
@@ -286,29 +330,56 @@ export const runBroker = async (): Promise<void> => {
             socket.write(JSON.stringify({ id: null, error: { message: "JSON inválido" } }) + "\n")
             continue
           }
+          if (request?.type === "elicitationResponse") {
+            const pending = pendingElicitations.get(socket)
+            const key = String(request.id ?? "")
+            const entry = pending?.get(key)
+            if (pending && entry) {
+              pending.delete(key)
+              clearTimeout(entry.timer)
+              entry.resolve(asElicitationResult(request.result))
+            }
+            continue
+          }
           void handleRequest(socket, request)
         }
       })
-      socket.on("close", () => connections.delete(socket))
-      socket.on("error", () => connections.delete(socket))
+      const cleanup = () => {
+        connections.delete(socket)
+        const pending = pendingElicitations.get(socket)
+        if (pending) {
+          pendingElicitations.delete(socket)
+          for (const entry of pending.values()) {
+            clearTimeout(entry.timer)
+            entry.resolve({ action: "cancel" })
+          }
+        }
+      }
+      socket.on("close", cleanup)
+      socket.on("error", cleanup)
     })
 
-    await new Promise<void>((resolve, reject) => {
-      server.listen(socketPath, () => {
-        try {
-          fs.chmodSync(socketPath, 0o600)
-        } catch {
-          /* chmod no disponible en todos los sistemas */
-        }
-        try {
-          fs.writeFileSync(pidPath(), String(process.pid))
-        } catch {
-          /* informativo */
-        }
-        resolve()
+    const previousUmask = process.umask(0o077)
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.listen(socketPath, () => {
+          try {
+            fs.chmodSync(socketPath, 0o600)
+          } catch {
+            /* chmod no disponible en todos los sistemas */
+          }
+          try {
+            fs.writeFileSync(pidPath(), String(process.pid))
+          } catch {
+            /* informativo */
+          }
+          resolve()
+        })
+        server.on("error", reject)
       })
-      server.on("error", reject)
-    })
+    } finally {
+      process.umask(previousUmask)
+    }
 
     fs.writeFileSync(lockPath(), String(process.pid))
 

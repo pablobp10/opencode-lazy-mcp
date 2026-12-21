@@ -1,4 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process"
+import {
+  ELICITATION_CAPABILITY,
+  elicit,
+  type ElicitationHandler,
+  type ElicitationResult,
+} from "./elicitation.ts"
 
 /** Configuración local tal como viene en `mcp.servers` de OpenCode. */
 export type LocalServerConfig = {
@@ -26,7 +32,7 @@ export interface McpClient {
   toolsChanged: boolean
   initialize(): Promise<void>
   listTools(): Promise<any[]>
-  callTool(name: string, args: unknown): Promise<any>
+  callTool(name: string, args: unknown, onElicitation?: ElicitationHandler): Promise<any>
   consumeToolsChanged(): boolean
   close(): void
 }
@@ -34,6 +40,8 @@ export interface McpClient {
 type Pending = {
   resolve: (value: any) => void
   reject: (error: Error) => void
+  method: string
+  timer: ReturnType<typeof setTimeout> | null
 }
 
 /**
@@ -45,6 +53,9 @@ export class StdioMcpClient {
   private buffer = ""
   private nextId = 1
   private readonly pending = new Map<number, Pending>()
+  private readonly elicitationHandlers: ElicitationHandler[] = []
+  private activeElicitations = 0
+  private callQueue: Promise<void> = Promise.resolve()
   private closed = false
   private failure: Error | null = null
   toolsChanged = false
@@ -109,9 +120,14 @@ export class StdioMcpClient {
         this.toolsChanged = true
         continue
       }
+      if (message.id != null && typeof message.method === "string") {
+        void this.handleServerRequest(message)
+        continue
+      }
       if (message.id != null && this.pending.has(message.id)) {
         const waiter = this.pending.get(message.id)!
         this.pending.delete(message.id)
+        if (waiter.timer) clearTimeout(waiter.timer)
         if (message.error) {
           waiter.reject(new Error(JSON.stringify(message.error)))
         } else {
@@ -121,39 +137,117 @@ export class StdioMcpClient {
     }
   }
 
+  private write(payload: Record<string, unknown>): void {
+    if (this.closed || this.failure) return
+    this.proc.stdin?.write(JSON.stringify(payload) + "\n")
+  }
+
+  private pauseTimers(): void {
+    for (const waiter of this.pending.values()) {
+      if (!waiter.timer) continue
+      clearTimeout(waiter.timer)
+      waiter.timer = null
+    }
+  }
+
+  private resumeTimers(): void {
+    if (this.activeElicitations > 0) return
+    for (const [id, waiter] of this.pending) {
+      if (waiter.timer) continue
+      waiter.timer = setTimeout(() => {
+        if (this.pending.delete(id)) waiter.reject(new Error(`MCP timeout: ${waiter.method}`))
+      }, 60_000)
+      waiter.timer.unref?.()
+    }
+  }
+
+  private async handleServerRequest(message: any): Promise<void> {
+    if (message.method !== "elicitation/create") {
+      this.write({
+        jsonrpc: "2.0",
+        id: message.id,
+        error: { code: -32601, message: `método no soportado: ${message.method}` },
+      })
+      return
+    }
+    this.activeElicitations += 1
+    this.pauseTimers()
+    let result: ElicitationResult
+    try {
+      const handler = this.elicitationHandlers[this.elicitationHandlers.length - 1]
+      result = await elicit(handler, message.params)
+    } finally {
+      this.activeElicitations -= 1
+      this.resumeTimers()
+    }
+    this.write({ jsonrpc: "2.0", id: message.id, result })
+  }
+
+  private async withCallLock<T>(fn: () => Promise<T>): Promise<T> {
+    const previous = this.callQueue
+    let release!: () => void
+    this.callQueue = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await previous
+    try {
+      return await fn()
+    } finally {
+      release()
+    }
+  }
+
   private send(method: string, params: unknown, notification = false): Promise<any> {
     if (this.closed) return Promise.reject(new Error("MCP client cerrado"))
     if (this.failure) return Promise.reject(this.failure)
     const id = notification ? undefined : this.nextId++
     const payload: Record<string, unknown> = { jsonrpc: "2.0", method, params }
     if (id !== undefined) payload.id = id
-    this.proc.stdin?.write(JSON.stringify(payload) + "\n")
-    if (id === undefined) return Promise.resolve(undefined)
+    if (id === undefined) {
+      this.write(payload)
+      return Promise.resolve(undefined)
+    }
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject })
-      const timer = setTimeout(() => {
-        if (this.pending.delete(id)) reject(new Error(`MCP timeout: ${method}`))
-      }, 60_000)
-      timer.unref?.()
+      const waiter: Pending = { resolve, reject, method, timer: null }
+      if (this.activeElicitations === 0) {
+        waiter.timer = setTimeout(() => {
+          if (this.pending.delete(id)) reject(new Error(`MCP timeout: ${method}`))
+        }, 60_000)
+        waiter.timer.unref?.()
+      }
+      this.pending.set(id, waiter)
+      this.write(payload)
     })
   }
 
   async initialize(): Promise<void> {
     await this.send("initialize", {
       protocolVersion: "2025-11-25",
-      capabilities: {},
+      capabilities: { ...ELICITATION_CAPABILITY },
       clientInfo: { name: "opencode-lazy-mcp", version: "0.1.0" },
     })
     await this.send("notifications/initialized", {}, true)
   }
 
   async listTools(): Promise<any[]> {
-    const result = await this.send("tools/list", {})
-    return Array.isArray(result?.tools) ? result.tools : []
+    return this.withCallLock(async () => {
+      const result = await this.send("tools/list", {})
+      return Array.isArray(result?.tools) ? result.tools : []
+    })
   }
 
-  async callTool(name: string, args: unknown): Promise<any> {
-    return this.send("tools/call", { name, arguments: args ?? {} })
+  async callTool(name: string, args: unknown, onElicitation?: ElicitationHandler): Promise<any> {
+    return this.withCallLock(async () => {
+      if (onElicitation) this.elicitationHandlers.push(onElicitation)
+      try {
+        return await this.send("tools/call", { name, arguments: args ?? {} })
+      } finally {
+        if (onElicitation) {
+          const index = this.elicitationHandlers.lastIndexOf(onElicitation)
+          if (index >= 0) this.elicitationHandlers.splice(index, 1)
+        }
+      }
+    })
   }
 
   close(): void {

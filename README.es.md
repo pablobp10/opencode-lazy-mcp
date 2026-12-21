@@ -60,6 +60,7 @@
 | 4 | Pone los botones en el mismo sitio de siempre. | `ctx.tool.transform` registra las herramientas de los servidores sanos con `options.namespace = <servidor>`, es decir `tools.<servidor>.<herramienta>`. |
 | 5 | Al pulsar un botón, comprueba permisos y ejecuta. | `ctx.permission.assert` con la acción `<servidor>_<herramienta>`; luego `tools/call` directo. Si el cliente murió, se descarta y se reintenta una vez. |
 | 6 | Si el servidor avisa de cambios, actualiza los esquemas. | `notifications/tools/list_changed` dispara `tools/list` + `ctx.tool.reload()`, sin reiniciar OpenCode. |
+| 7 | Si el servidor pide confirmar algo, aparece un formulario. | `elicitation/create` (modo formulario) por stdio, Streamable HTTP, SSE legacy o el broker se traduce a `ctx.session.form` y la respuesta vuelve al servidor. Sin API de formularios o con esquemas no soportados responde `cancel`. |
 
 > **Nota de diseño:** el health check se hace en cada arranque, así que un servidor que antes fallaba puede recuperarse y viceversa. El catálogo resultante se guarda en `storage` (no en la config), para no ensuciar tu `opencode.json`. Los fallos se registran en el log como `[lazy-mcp] health check falló para <nombre>`.
 
@@ -124,7 +125,7 @@ También puedes usar el CLI: `opencode plugin add opencode-lazy-mcp`.
 | `healthTtlMs` | Cuánto dura la caché de salud con `verify: "cached"`. | Compara timestamp y hash de la configuración; si cambia, vuelve a verificar. | `86400000` (24 h) |
 | `enforcePermissions` | Respetar las reglas `deny` de OpenCode para MCPs. | `ctx.permission.assert` antes de ejecutar cada herramienta proxy. | `true` |
 | `sharedBroker` | Reutilizar un solo proceso MCP entre ubicaciones/sesiones. | Cliente broker sobre socket Unix; el daemon gestiona procesos e idle timeout. | `true` |
-| `maxConcurrentCalls` | Cuántas llamadas simultáneas por MCP. | Semáforo con cola FIFO; evita saturar servidores lentos. | `4` |
+| `maxConcurrentCalls` | Cuántas llamadas simultáneas por MCP. | Semáforo con cola FIFO; evita saturar servidores lentos. Los clientes stdio y SSE legacy serializan las llamadas por conexión (una a la vez). | `4` |
 | `maxQueuedCalls` | Cuántas llamadas pueden esperar en cola por MCP. | Si se llena, la llamada falla rápido con `MCP ocupado`. | `16` |
 | `lazyFromCache` | Ruta rápida opcional: fiarse de una caché de salud fresca para que los MCP cacheados nunca arranquen. | Omite el probe mientras la caché de salud esté fresca y haya esquemas guardados. Desactivada por defecto para que todo arranque pase por el arranque por lotes. | `false` |
 | `readMcpServers` | Gestionar también los MCP declarados en `mcpServers` (estilo Claude Desktop) desde el archivo de configuración. | Lee `opencode.json`/`.jsonc` del proyecto y global, los normaliza y expone sus herramientas en modo lazy aunque OpenCode no los registre. | `true` |
@@ -158,6 +159,7 @@ También puedes usar el CLI: `opencode plugin add opencode-lazy-mcp`.
 | Broker compartido | Un daemon gestiona MCPs entre ubicaciones. | `broker.test.mjs` → `BROKER OK` |
 | Compatibilidad de servidores | Formatos `stdio`/`http`/`sse`, remotos OAuth y SSE legacy. | `server-compat.test.mjs` → `TODO OK` |
 | Refresh OAuth | Renueva un token caducado y persiste la credencial rotada. | `oauth-refresh.test.mjs` → `OAUTH REFRESH OK` |
+| Elicitación | Las confirmaciones del servidor se convierten en formularios de sesión y devuelven la respuesta. | `elicitation.test.mjs` → `ELICITATION OK` |
 | Carga en OpenCode | Que el host lo reconozca como plugin. | `opencode plugin list` → `opencode-lazy-mcp  0.1.7  opencode-lazy-mcp` |
 
 El test usa un `ctx` simulado (`mcp`, `tool`, `storage`) y un servidor MCP stdio real, así que no depende de que haya red ni de modelos cargados.
@@ -170,6 +172,7 @@ El test usa un `ctx` simulado (`mcp`, `tool`, `storage`) y un servidor MCP stdio
 |---|---|
 | El refresh OAuth necesita refresh token y endpoint de token. | Se gestionan `local` (stdio) y `remote` (Streamable HTTP y SSE legacy). Para remotos con OAuth el plugin lee el store de OpenCode, renueva el access token caducado con `grant_type=refresh_token` y escribe la credencial rotada de vuelta. No hace el flujo interactivo: si el refresh token está revocado o el servidor exige client secret/DPoP, hay que reautorizar en OpenCode. El doctor normaliza configs estilo Claude Desktop y, con `readMcpServers`, el plugin también las expone en vivo. |
 | El arranque tarda unos segundos y con muchos MCP va a propósito por tandas. | En frío se cargan `coldStartBatchSize` MCPs a la vez (2 por defecto), se comprueba cada tanda y se desactivan los sanos antes de seguir. La ruta rápida con caché es opcional con `lazyFromCache: true`. |
+| La elicitación en formulario necesita la API de formularios de sesión de OpenCode. | Requiere un host OpenCode que exponga `ctx.session.form` (verificado con OpenCode v2.5.1); versiones anteriores responden `cancel`. La elicitación en modo URL no está soportada y responde `cancel`. |
 | Un servidor con `npx` deja procesos huérfanos. | El cliente stdio lanza el proceso en su propio grupo y mata el grupo entero (`SIGTERM`, luego `SIGKILL`). |
 | Un servidor muy antiguo podría no entenderse. | El handshake negocia `protocolVersion: 2025-11-25`. |
 | En Android el watcher de directorios no está soportado. | OpenCode vigila los archivos `src/*.ts` con backend `node`; el directorio da `watcher backend not supported`, pero la carga del plugin funciona (verificado en el log). |
@@ -183,6 +186,7 @@ opencode-lazy-mcp/
 ├── docs/banner.svg       # cabecera visual (estilo Material)
 ├── src/
 │   ├── index.ts          # plugin: config, health, permisos, comando, métricas
+│   ├── elicitation.ts    # tipos de elicitación MCP, capability y mapeo a formulario
 │   ├── mcp-client.ts     # cliente MCP stdio + tipos comunes (grupo de procesos)
 │   ├── http-client.ts    # cliente MCP Streamable HTTP (JSON / SSE)
 │   ├── broker.ts         # daemon compartido que gestiona procesos MCP
@@ -191,7 +195,9 @@ opencode-lazy-mcp/
 │   ├── plugin.test.mjs   # plugin completo con ctx simulado
 │   ├── http-client.test.mjs # servidor HTTP falso (sesión + event-stream)
 │   ├── broker.test.mjs   # broker compartido contra un MCP real
+│   ├── elicitation.test.mjs # elicitación en stdio/HTTP/SSE/broker y formulario
 │   ├── mock-mcp.cjs      # servidor stdio de prueba
+│   ├── mock-elicit.cjs   # servidor stdio que pide elicitación
 │   └── mock-exit.cjs     # servidor que muere tras initialize
 ├── .github/workflows/ci.yml # build + tests en cada push/PR
 ├── package.json

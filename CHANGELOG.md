@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Added
+- MCP elicitation relay: downstream servers receive `elicitation.form` capability and their `elicitation/create` requests are shown as OpenCode session forms (`ctx.session.form`), with the answer returned to the server. Works over stdio, Streamable HTTP, legacy SSE and the shared broker. Unsupported schemas, URL-mode requests and hosts without the form API answer `cancel`.
+
 ## [0.1.23] - 2026-12-15
 
 ### Fixed

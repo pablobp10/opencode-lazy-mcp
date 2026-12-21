@@ -13,6 +13,15 @@ import { normalizeServerConfig } from "./normalize.ts"
 import { fileMcpServers } from "./config-file.ts"
 import { withAuthorizationHeader } from "./auth-store.ts"
 import { parseOptions, type LazyMcpOptions } from "./options.ts"
+import {
+  ELICITATION_TIMEOUT_MS,
+  buildOpenCodeForm,
+  validateElicitationContent,
+  type ElicitationHandler,
+  type ElicitationParams,
+  type ElicitationResult,
+  type SessionFormApi,
+} from "./elicitation.ts"
 
 /**
  * Mantiene los MCP locales/remotos desconectados de OpenCode y registra sus
@@ -105,6 +114,35 @@ export const sanitizeOutput = (text: string): string => {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
+class FormCallTimeout extends Error {}
+
+/** Limita una llamada de `ctx.session.form` por el plazo restante y la señal de aborto. */
+const boundFormCall = <T>(promise: Promise<T>, deadline: number, signal?: AbortSignal): Promise<T> => {
+  if (signal?.aborted) return Promise.reject(new FormCallTimeout("aborted"))
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) return Promise.reject(new FormCallTimeout("timeout"))
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = (callback: () => void) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      signal?.removeEventListener?.("abort", onAbort)
+      callback()
+    }
+    const onAbort = () => finish(() => reject(new FormCallTimeout("aborted")))
+    timer = setTimeout(() => finish(() => reject(new FormCallTimeout("timeout"))), remaining)
+    timer.unref?.()
+    signal?.addEventListener?.("abort", onAbort, { once: true })
+    if (signal?.aborted) onAbort()
+    promise.then(
+      (value) => finish(() => resolve(value)),
+      (error) => finish(() => reject(error)),
+    )
+  })
+}
+
 const withTimeout = async <T>(promise: Promise<T>, ms: number, label: string): Promise<T> => {
   if (!ms || ms <= 0) return promise
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -173,6 +211,99 @@ export default Plugin.define({
     const storedCatalog = (await ctx.storage.get("catalog")) as Catalog | undefined
     const catalog: Catalog = storedCatalog ?? {}
     let healthStore = (await ctx.storage.get("health")) as HealthStore | undefined
+
+    const cancelForm = async (form: SessionFormApi, sessionID: string, formID: string, message: string) => {
+      if (!form.cancel) return
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          Promise.resolve(form.cancel({ sessionID, formID, message })).catch(() => {}),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 2000)
+            timer.unref?.()
+          }),
+        ])
+      } catch {
+        /* el formulario ya está cerrado o no existe */
+      } finally {
+        if (timer) clearTimeout(timer)
+      }
+    }
+
+    /** Muestra la elicitación del servidor como formulario de sesión de OpenCode. */
+    const promptElicitation = async (
+      server: string,
+      sessionID: string,
+      params: ElicitationParams,
+      signal?: AbortSignal,
+    ): Promise<ElicitationResult> => {
+      const form = (anyCtx.session as { form?: SessionFormApi } | undefined)?.form
+      if (!form?.create || !form?.get) return { action: "cancel" }
+      if (signal?.aborted) return { action: "cancel" }
+      const mapped = buildOpenCodeForm(params)
+      if (!mapped) return { action: "cancel" }
+      const deadline = Date.now() + ELICITATION_TIMEOUT_MS
+      let formID: string | null = null
+      let createDone = false
+      try {
+        const createPromise = form.create({
+          sessionID,
+          title: `${server}: ${mapped.title}`,
+          fields: mapped.fields,
+        })
+        const trackedCreate = createPromise.then(
+          (created) => {
+            if (createDone) {
+              void cancelForm(form, sessionID, created.id, "Form created after request ended")
+            } else {
+              formID = created.id
+            }
+            return created
+          },
+          (error) => {
+            throw error
+          },
+        )
+        const created = await boundFormCall(trackedCreate, deadline, signal)
+        formID = created.id
+        while (true) {
+          if (signal?.aborted) {
+            await cancelForm(form, sessionID, formID, "Tool call aborted")
+            return { action: "cancel" }
+          }
+          if (Date.now() > deadline) {
+            await cancelForm(form, sessionID, formID, "Timed out waiting for confirmation")
+            return { action: "cancel" }
+          }
+          const detail = await boundFormCall(form.get({ sessionID, formID }), deadline, signal)
+          const status = detail?.state?.status
+          if (status === "answered") {
+            const content = validateElicitationContent(params, detail.state?.answer)
+            return content === null ? { action: "cancel" } : { action: "accept", content }
+          }
+          if (status === "cancelled") return { action: "cancel" }
+          if (status !== "pending") {
+            await cancelForm(form, sessionID, formID, "Form closed unexpectedly")
+            return { action: "cancel" }
+          }
+          await sleep(150)
+        }
+      } catch (error) {
+        createDone = true
+        const aborted =
+          signal?.aborted === true || (error instanceof FormCallTimeout && error.message === "aborted")
+        const message = aborted
+          ? "Tool call aborted"
+          : error instanceof FormCallTimeout
+            ? "Timed out waiting for confirmation"
+            : "Form request failed"
+        if (formID) await cancelForm(form, sessionID, formID, message)
+        if (!(error instanceof FormCallTimeout)) {
+          console.error(`[lazy-mcp] no se pudo mostrar la confirmación de ${server}`, error)
+        }
+        return { action: "cancel" }
+      }
+    }
 
     const stateRegistration = await anyCtx.mcp.transform((editor: any) => {
       for (const [name, config] of editor.list()) {
@@ -484,6 +615,11 @@ export default Plugin.define({
                 }
                 const onAbort = () => closeClient(server)
                 toolContext?.signal?.addEventListener?.("abort", onAbort, { once: true })
+                const sessionID = toolContext?.sessionID
+                const signal = toolContext?.signal as AbortSignal | undefined
+                const onElicitation: ElicitationHandler | undefined = sessionID
+                  ? (params) => promptElicitation(server, String(sessionID), params, signal)
+                  : undefined
                 try {
                   let lastError: unknown
                   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -495,7 +631,7 @@ export default Plugin.define({
                       const client = await clientFor(server)
                       await refreshSchemas(server, client)
                       const result = await withTimeout(
-                        client.callTool(tool.name, input),
+                        client.callTool(tool.name, input, onElicitation),
                         callTimeoutMs,
                         `MCP ${server}/${tool.name}`,
                       )

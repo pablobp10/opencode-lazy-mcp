@@ -83,6 +83,7 @@ export class Semaphore {
  * Envuelve un cliente MCP para aplicar un límite de concurrencia.
  */
 import type { McpClient } from "./mcp-client.ts"
+import type { ElicitationHandler } from "./elicitation.ts"
 
 export class LimitedMcpClient implements McpClient {
   private readonly client: McpClient
@@ -127,10 +128,10 @@ export class LimitedMcpClient implements McpClient {
     }
   }
 
-  async callTool(name: string, args: unknown): Promise<any> {
+  async callTool(name: string, args: unknown, onElicitation?: ElicitationHandler): Promise<any> {
     const release = await this.semaphore.acquire()
     try {
-      const result = await this.client.callTool(name, args)
+      const result = await this.client.callTool(name, args, onElicitation)
       this._toolsChanged = this.client.toolsChanged
       return result
     } finally {

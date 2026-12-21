@@ -1,6 +1,16 @@
 import type { McpClient, RemoteServerConfig } from "./mcp-client.ts"
+import {
+  ELICITATION_CAPABILITY,
+  elicit,
+  type ElicitationHandler,
+} from "./elicitation.ts"
 
-type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+type Pending = {
+  resolve: (value: any) => void
+  reject: (error: Error) => void
+  method: string
+  timer: ReturnType<typeof setTimeout> | null
+}
 
 /**
  * Cliente para el transporte SSE legacy de MCP: el servidor abre un stream
@@ -14,6 +24,9 @@ export class LegacySseMcpClient implements McpClient {
   private resolveEndpoint!: (url: string) => void
   private readonly endpointPromise: Promise<string>
   private readonly pending = new Map<number, Pending>()
+  private readonly elicitationHandlers: ElicitationHandler[] = []
+  private activeElicitations = 0
+  private callQueue: Promise<void> = Promise.resolve()
   private readonly headers: Record<string, string>
   private failure: Error | null = null
   toolsChanged = false
@@ -38,7 +51,7 @@ export class LegacySseMcpClient implements McpClient {
   private fail(error: Error): void {
     this.failure = error
     for (const entry of this.pending.values()) {
-      clearTimeout(entry.timer)
+      if (entry.timer) clearTimeout(entry.timer)
       entry.reject(error)
     }
     this.pending.clear()
@@ -84,12 +97,70 @@ export class LegacySseMcpClient implements McpClient {
       this.toolsChanged = true
       return
     }
+    if (typeof message?.method === "string" && message.id != null) {
+      void this.handleServerRequest(message).catch(() => {})
+      return
+    }
     const entry = message?.id != null ? this.pending.get(Number(message.id)) : undefined
     if (!entry) return
     this.pending.delete(Number(message.id))
-    clearTimeout(entry.timer)
+    if (entry.timer) clearTimeout(entry.timer)
     if (message.error) entry.reject(new Error(JSON.stringify(message.error)))
     else entry.resolve(message.result)
+  }
+
+  private pauseTimers(): void {
+    for (const entry of this.pending.values()) {
+      if (entry.timer) clearTimeout(entry.timer)
+      entry.timer = null
+    }
+  }
+
+  private resumeTimers(): void {
+    if (this.activeElicitations > 0) return
+    for (const [id, entry] of this.pending) {
+      if (entry.timer) clearTimeout(entry.timer)
+      entry.timer = setTimeout(() => {
+        this.pending.delete(id)
+        entry.reject(new Error(`MCP SSE timeout: ${entry.method}`))
+      }, 60_000)
+      entry.timer.unref?.()
+    }
+  }
+
+  private async handleServerRequest(message: any): Promise<void> {
+    if (message.method !== "elicitation/create") {
+      await this.respond({
+        jsonrpc: "2.0",
+        id: message.id,
+        error: { code: -32601, message: `método no soportado: ${message.method}` },
+      })
+      return
+    }
+    this.activeElicitations += 1
+    this.pauseTimers()
+    let result
+    try {
+      const handler = this.elicitationHandlers[this.elicitationHandlers.length - 1]
+      result = await elicit(handler, message.params)
+    } finally {
+      this.activeElicitations -= 1
+      this.resumeTimers()
+    }
+    await this.respond({ jsonrpc: "2.0", id: message.id, result })
+  }
+
+  private async respond(payload: Record<string, unknown>): Promise<void> {
+    const endpoint = await this.connect()
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...this.headers },
+      body: JSON.stringify(payload),
+    })
+    if (!response.ok && response.status !== 202) {
+      throw new Error(`MCP SSE POST ${response.status}: ${await response.text()}`)
+    }
+    await response.text()
   }
 
   private async connect(): Promise<string> {
@@ -124,14 +195,32 @@ export class LegacySseMcpClient implements McpClient {
     }
     if (notification) return undefined
     const id = Number(payload.id)
+    const method = String(payload.method ?? "request")
     return new Promise<any>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id)
-        reject(new Error(`MCP SSE timeout: ${payload.method ?? "request"}`))
-      }, 60_000)
-      timer.unref?.()
-      this.pending.set(id, { resolve, reject, timer })
+      const entry: Pending = { resolve, reject, method, timer: null }
+      if (this.activeElicitations === 0) {
+        entry.timer = setTimeout(() => {
+          this.pending.delete(id)
+          reject(new Error(`MCP SSE timeout: ${method}`))
+        }, 60_000)
+        entry.timer.unref?.()
+      }
+      this.pending.set(id, entry)
     })
+  }
+
+  private async withCallLock<T>(fn: () => Promise<T>): Promise<T> {
+    const previous = this.callQueue
+    let release!: () => void
+    this.callQueue = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await previous
+    try {
+      return await fn()
+    } finally {
+      release()
+    }
   }
 
   async initialize(): Promise<void> {
@@ -140,7 +229,7 @@ export class LegacySseMcpClient implements McpClient {
       method: "initialize",
       params: {
         protocolVersion: "2025-06-18",
-        capabilities: {},
+        capabilities: { ...ELICITATION_CAPABILITY },
         clientInfo: { name: "opencode-lazy-mcp", version: "0.1.17" },
       },
     })
@@ -149,15 +238,27 @@ export class LegacySseMcpClient implements McpClient {
   }
 
   async listTools(): Promise<any[]> {
-    const result = await this.request({ id: this.nextId++, method: "tools/list", params: {} })
-    return Array.isArray(result?.tools) ? result.tools : []
+    return this.withCallLock(async () => {
+      const result = await this.request({ id: this.nextId++, method: "tools/list", params: {} })
+      return Array.isArray(result?.tools) ? result.tools : []
+    })
   }
 
-  async callTool(name: string, args: unknown): Promise<any> {
-    return this.request({
-      id: this.nextId++,
-      method: "tools/call",
-      params: { name, arguments: args ?? {} },
+  async callTool(name: string, args: unknown, onElicitation?: ElicitationHandler): Promise<any> {
+    return this.withCallLock(async () => {
+      if (onElicitation) this.elicitationHandlers.push(onElicitation)
+      try {
+        return await this.request({
+          id: this.nextId++,
+          method: "tools/call",
+          params: { name, arguments: args ?? {} },
+        })
+      } finally {
+        if (onElicitation) {
+          const index = this.elicitationHandlers.lastIndexOf(onElicitation)
+          if (index >= 0) this.elicitationHandlers.splice(index, 1)
+        }
+      }
     })
   }
 
